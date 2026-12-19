@@ -2293,8 +2293,14 @@
 
             const missingByDir = { true: [], false: [] };
             const seenTargetKeysByDir = { true: new Set(), false: new Set() };
+            const seenTargetSegIdsByDir = { true: new Set(), false: new Set() };
+            const seenActualTurnIdsByDir = { true: new Set(), false: new Set() };
 
-            for (const turn of turns) {
+            const orderedTurns = [...turns].sort(
+                (a, b) => Number(getFarTurnKind(a) !== null) - Number(getFarTurnKind(b) !== null)
+            );
+
+            for (const turn of orderedTurns) {
                 if (!turn || !turn.isAllowed || turn.isUTurn || turn.toSegmentId === turn.fromSegmentId) {
                     continue;
                 }
@@ -2314,15 +2320,34 @@
 
                 const dirKey = String(Boolean(turn.fromSegmentFwd));
                 const seenTargets = seenTargetKeysByDir[dirKey];
+                const seenTargetSegIds = seenTargetSegIdsByDir[dirKey];
+                const seenActualTurnIds = seenActualTurnIdsByDir[dirKey];
+                const isFar = getFarTurnKind(turn) !== null;
+
                 const hasNewDestination = resolvedTargets.some((r) => {
                     const destKey = `${r.targetSegmentId}:${r.targetSegmentFwd}`;
-                    return !seenTargets.has(destKey);
+                    const actualTurnId = (r.actualTurn || turn).id;
+                    if (seenTargets.has(destKey) || seenActualTurnIds.has(actualTurnId)) {
+                        return false;
+                    }
+                    if (
+                        isFar &&
+                        Array.isArray(r.viaSegmentIds) &&
+                        r.viaSegmentIds.some((segId) => seenTargetSegIds.has(segId))
+                    ) {
+                        return false;
+                    }
+                    return true;
                 });
                 if (!hasNewDestination) {
                     continue;
                 }
                 for (const r of resolvedTargets) {
                     seenTargets.add(`${r.targetSegmentId}:${r.targetSegmentFwd}`);
+                    seenActualTurnIds.add((r.actualTurn || turn).id);
+                    if (!isFar) {
+                        seenTargetSegIds.add(r.targetSegmentId);
+                    }
                 }
                 missingByDir[dirKey].push(turn);
             }
