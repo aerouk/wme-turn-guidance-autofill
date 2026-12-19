@@ -4156,3 +4156,154 @@ test('exit sign number is only prefilled when turning ONTO a ramp from a non-ram
     assert.equal(candidates[0].shield.signText, 'A5081');
     assert.equal(candidates[0].hintedExitNumber, null);
 });
+
+test('collectMissingTioDotFeatures deduplicates JB/path turns that share the same actual turn point or pass through a non-path turn target', () => {
+    // Reproduces A580 / Carr Mill Rd junction box:
+    // - Left direct turn onto A580 EB (seg 2)
+    // - Right via-unnamed turn onto A580 WB inside JB (seg 4, actual turn: seg 3 -> seg 4)
+    // - JB path turn continuing past seg 4 onto A580 WB outside JB (seg 5, same actual turn: seg 3 -> seg 4)
+    // Should produce strictly 2 pink dots on seg 1, not 3.
+    const { sdk } = createMockSdk({
+        segments: {
+            1: {
+                id: 1,
+                primaryStreetId: 10,
+                roadType: 7,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.71, 53.472], [-2.71, 53.471]] }, // South
+            },
+            2: {
+                id: 2,
+                primaryStreetId: 11, // A580 EB (90deg left)
+                roadType: 6,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.71, 53.471], [-2.708, 53.471]] }, // East
+            },
+            3: {
+                id: 3,
+                primaryStreetId: null, // short unnamed vertical crossover inside JB
+                roadType: 7,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.71, 53.471], [-2.71, 53.4708]] }, // South
+            },
+            4: {
+                id: 4,
+                primaryStreetId: 11, // A580 WB segment inside JB (90deg right from seg 3)
+                roadType: 6,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.71, 53.4708], [-2.711, 53.4708]] }, // West
+            },
+            5: {
+                id: 5,
+                primaryStreetId: 11, // A580 WB segment outside JB (straight west from seg 4)
+                roadType: 6,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.711, 53.4708], [-2.713, 53.4708]] }, // West
+            },
+        },
+        streets: {
+            10: { id: 10, name: 'A571 - Carr Mill Rd', signType: 1086, signText: 'A571', direction: null },
+            11: { id: 11, name: 'A580 - East Lancashire Rd', signType: 1085, signText: 'A580', direction: null },
+        },
+        turns: {
+            // Put JB path turn FIRST in iteration order to verify order-independence
+            't-jb-right-a580-wb': {
+                id: 't-jb-right-a580-wb',
+                fromSegmentId: 1,
+                toSegmentId: 5,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                isPathTurn: true,
+                isJunctionBoxTurn: true,
+                segmentPath: [3, 4],
+                instructionOpCode: null,
+                hasVisualInstruction: false,
+                hasCustomTTS: false,
+                turnGuidance: null,
+            },
+            't-left-a580-eb': {
+                id: 't-left-a580-eb',
+                fromSegmentId: 1,
+                toSegmentId: 2,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                isPathTurn: false,
+                isJunctionBoxTurn: false,
+                segmentPath: [],
+                instructionOpCode: null,
+                hasVisualInstruction: false,
+                hasCustomTTS: false,
+                turnGuidance: null,
+            },
+            't-straight-unnamed': {
+                id: 't-straight-unnamed',
+                fromSegmentId: 1,
+                toSegmentId: 3,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                isPathTurn: false,
+                isJunctionBoxTurn: false,
+                segmentPath: [],
+                instructionOpCode: null,
+                hasVisualInstruction: false,
+                hasCustomTTS: false,
+                turnGuidance: null,
+            },
+            't-unnamed-right-a580-wb': {
+                id: 't-unnamed-right-a580-wb',
+                fromSegmentId: 3,
+                toSegmentId: 4,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                isPathTurn: false,
+                isJunctionBoxTurn: false,
+                segmentPath: [],
+                instructionOpCode: null,
+                hasVisualInstruction: false,
+                hasCustomTTS: false,
+                turnGuidance: null,
+            },
+            't-a580-wb-straight': {
+                id: 't-a580-wb-straight',
+                fromSegmentId: 4,
+                toSegmentId: 5,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                isPathTurn: false,
+                isJunctionBoxTurn: false,
+                segmentPath: [],
+                instructionOpCode: null,
+                hasVisualInstruction: false,
+                hasCustomTTS: false,
+                turnGuidance: null,
+            },
+        },
+    });
+
+    const seg1Dots = collectMissingTioDotFeatures(sdk, {
+        extent: [-2.72, 53.46, -2.7, 53.48],
+        zoomLevel: 18,
+        isLeftHandTraffic: true,
+    }).filter((f) => f.properties.fromSegmentId === 1);
+
+    assert.equal(seg1Dots.length, 2);
+    assert.deepEqual(
+        seg1Dots.map((f) => f.properties.turnId).sort(),
+        ['t-left-a580-eb', 't-straight-unnamed']
+    );
+});
