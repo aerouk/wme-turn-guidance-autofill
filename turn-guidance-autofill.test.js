@@ -4307,3 +4307,125 @@ test('collectMissingTioDotFeatures deduplicates JB/path turns that share the sam
         ['t-left-a580-eb', 't-straight-unnamed']
     );
 });
+
+test('two-way TOTSO left turn via unnamed slip lane onto the same road turning ~90deg (e.g. A617 Pleasley) is detected', () => {
+    const { sdk } = createMockSdk({
+        segments: {
+            // A617 two-way Major Highway heading NE into node B
+            1: {
+                id: 1,
+                primaryStreetId: 10,
+                roadType: 6,
+                isTwoWay: true,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-1.236, 53.165], [-1.2355, 53.1655]] }, // NE
+            },
+            // Straight ahead continuation (6.8deg) onto another street
+            2: {
+                id: 2,
+                primaryStreetId: 12,
+                roadType: 6,
+                isTwoWay: true,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-1.2355, 53.1655], [-1.235, 53.166]] }, // NE
+            },
+            // Unnamed ("No street") left-turn slip lane curving ~55deg left then merging NW (~50m)
+            3: {
+                id: 3,
+                primaryStreetId: null,
+                roadType: 6,
+                isTwoWay: false,
+                junctionId: null,
+                isDrivable: true,
+                length: 55,
+                geometry: {
+                    type: 'LineString',
+                    coordinates: [
+                        [-1.2355, 53.1655],
+                        [-1.2357, 53.1659],
+                        [-1.2361, 53.1661],
+                    ],
+                },
+            },
+            // A617 - Chesterfield Rd N (two-way Major Highway heading NW, ~90deg left of seg 1)
+            4: {
+                id: 4,
+                primaryStreetId: 11,
+                roadType: 6,
+                isTwoWay: true,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-1.2361, 53.1661], [-1.2371, 53.1666]] }, // NW
+            },
+        },
+        streets: {
+            10: { id: 10, name: 'A617', signType: 1085, signText: 'A617', direction: null },
+            11: { id: 11, name: 'A617 - Chesterfield Rd N', signType: 1085, signText: 'A617', direction: null },
+            12: { id: 12, name: 'B6417', signType: 1086, signText: 'B6417', direction: null },
+        },
+        turns: {
+            't-straight': {
+                id: 't-straight',
+                fromSegmentId: 1,
+                toSegmentId: 2,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                instructionOpCode: null,
+                hasVisualInstruction: false,
+                hasCustomTTS: false,
+                turnGuidance: null,
+            },
+            't-left-unnamed-slip': {
+                id: 't-left-unnamed-slip',
+                fromSegmentId: 1,
+                toSegmentId: 3,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                instructionOpCode: null,
+                hasVisualInstruction: false,
+                hasCustomTTS: false,
+                turnGuidance: null,
+            },
+            't-slip-to-a617': {
+                id: 't-slip-to-a617',
+                fromSegmentId: 3,
+                toSegmentId: 4,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                instructionOpCode: null,
+                hasVisualInstruction: false,
+                hasCustomTTS: false,
+                turnGuidance: null,
+            },
+        },
+    });
+
+    const candidates = getOutgoingTurnCandidates(sdk, [1]);
+    const a617Left = candidates.find((c) => c.turn.id === 't-left-unnamed-slip');
+    assert.ok(a617Left, 'expected A617 TOTSO left turn via unnamed slip lane');
+    assert.equal(a617Left.shield.signText, 'A617');
+    assert.equal(a617Left.viaType, 'unnamed');
+    assert.equal(a617Left.actualTurn.id, 't-left-unnamed-slip');
+    assert.equal(a617Left.hopsAhead, 0);
+
+    // Also works when the two-way road continues < 45deg left (shallow TOTSO) OR ~155deg sharp left (hairpin TOTSO)
+    for (const targetCoords of [
+        [[-1.2361, 53.1661], [-1.2361, 53.1671]], // ~30deg left of NE (shallow TOTSO < 45deg)
+        [[-1.2361, 53.1661], [-1.2371, 53.1654]], // ~155deg sharp left of NE (hairpin TOTSO)
+    ]) {
+        sdk.DataModel.Segments.getById({ segmentId: 4 }).geometry.coordinates = targetCoords;
+        const cands = getOutgoingTurnCandidates(sdk, [1]);
+        assert.ok(
+            cands.some((c) => c.turn.id === 't-left-unnamed-slip' && c.shield.signText === 'A617'),
+            `expected A617 TOTSO to remain detected for target ${JSON.stringify(targetCoords)}`
+        );
+    }
+});

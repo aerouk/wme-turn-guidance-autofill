@@ -1130,12 +1130,6 @@
                         !hasHardInstruction(turn) &&
                         !isRoundaboutExit(fromSegment, directSegment)
                     );
-                    const skipTwoWayLoop = (
-                        !state.viaRamp &&
-                        fromSegment?.isTwoWay &&
-                        nextSegment?.isTwoWay &&
-                        isSameRoadAndType(wmeSdk, fromSegment, nextSegment)
-                    );
                     const overallAngle = computeTurnAngleDegrees(fromSegment, nextSegment, {
                         fromSegmentFwd: turn.fromSegmentFwd,
                         toSegmentFwd: nextTurn.toSegmentFwd,
@@ -1143,11 +1137,13 @@
                     const skipDualCarriagewayUTurn = (
                         !state.viaRamp &&
                         !hasHardInstruction(turn) &&
+                        !fromSegment?.isTwoWay &&
+                        !nextSegment?.isTwoWay &&
                         overallAngle != null &&
                         Math.abs(overallAngle) >= UTURN_ANGLE_THRESHOLD_DEG &&
                         isSameRoad(wmeSdk, fromSegment, nextSegment)
                     );
-                    if (skipStraightThrough || skipTwoWayLoop || skipDualCarriagewayUTurn) {
+                    if (skipStraightThrough || skipDualCarriagewayUTurn) {
                         continue;
                     }
 
