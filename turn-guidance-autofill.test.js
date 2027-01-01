@@ -40,6 +40,7 @@ const {
     isSameRoadAndType,
     isStraightWithoutHardInstruction,
     getOutgoingTurnCandidates,
+    collectMapTioPreviewEntries,
     applyTurnAutofill,
     computeSegmentStreetViewTarget,
     openStreetViewForSegment,
@@ -4750,4 +4751,183 @@ test('single highway off-ramp reaching multiple distinct crossing shields merges
     assert.deepEqual(updateCalls[0].turnGuidance.visualInstruction, [
         { id: 1086, signText: 'B6222', direction: 'Heywood' },
     ]);
+});
+
+test('collectMapTioPreviewEntries returns immediate, deduplicated downstream, and unshielded filled TIOs while omitting unfilled turns', () => {
+    const { sdk } = createMockSdk({
+        segments: {
+            // Approach segment heading South
+            1: {
+                id: 1,
+                primaryStreetId: 10,
+                roadType: 2,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.73, 53.462], [-2.73, 53.461]] },
+            },
+            // Immediate Left onto A580 (E)
+            2: {
+                id: 2,
+                primaryStreetId: 11,
+                roadType: 6,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.73, 53.461], [-2.728, 53.461]] },
+            },
+            // Short unnamed median crossover continuing South
+            3: {
+                id: 3,
+                primaryStreetId: null,
+                roadType: 2,
+                isDrivable: true,
+                length: 20,
+                geometry: { type: 'LineString', coordinates: [[-2.73, 53.461], [-2.73, 53.4608]] },
+            },
+            // Downstream Right onto A580 (W) from crossover
+            4: {
+                id: 4,
+                primaryStreetId: 11,
+                roadType: 6,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.73, 53.4608], [-2.732, 53.4608]] },
+            },
+            // Unshielded side street heading straight South with text-only TIO
+            5: {
+                id: 5,
+                primaryStreetId: 12,
+                roadType: 1,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.73, 53.461], [-2.73, 53.46]] },
+            },
+            // Unfilled shielded turn (should be omitted from preview)
+            6: {
+                id: 6,
+                primaryStreetId: 13,
+                roadType: 7,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.73, 53.461], [-2.731, 53.4605]] },
+            },
+        },
+        streets: {
+            10: { id: 10, name: 'Carr Mill Rd', signType: null, signText: null, direction: null },
+            11: { id: 11, name: 'A580 - East Lancashire Rd', signType: 1085, signText: 'A580', direction: null },
+            12: { id: 12, name: 'Town Centre Link', signType: null, signText: null, direction: null },
+            13: { id: 13, name: 'B5201', signType: 1086, signText: 'B5201', direction: null },
+        },
+        turns: {
+            't-left-a580': {
+                id: 't-left-a580',
+                fromSegmentId: 1,
+                toSegmentId: 2,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                instructionOpCode: null,
+                hasVisualInstruction: true,
+                hasCustomTTS: true,
+                turnGuidance: {
+                    exitSigns: [],
+                    towards: ['Leigh'],
+                    visualInstruction: [{ id: 1085, signText: 'A580', direction: 'Manchester' }],
+                    tts: 'A580 > Manchester',
+                },
+            },
+            't-enter-crossover': {
+                id: 't-enter-crossover',
+                fromSegmentId: 1,
+                toSegmentId: 3,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                instructionOpCode: null,
+                hasVisualInstruction: false,
+                hasCustomTTS: false,
+                turnGuidance: null,
+            },
+            't-downstream-right-a580': {
+                id: 't-downstream-right-a580',
+                fromSegmentId: 3,
+                toSegmentId: 4,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                instructionOpCode: null,
+                hasVisualInstruction: true,
+                hasCustomTTS: true,
+                turnGuidance: {
+                    exitSigns: [],
+                    towards: ['St Helens'],
+                    visualInstruction: [{ id: 1085, signText: 'A580', direction: 'Liverpool' }],
+                    tts: 'A580 > Liverpool',
+                },
+            },
+            // JB path turn sharing the same downstream turn (must deduplicate!)
+            't-jb-right-a580': {
+                id: 't-jb-right-a580',
+                fromSegmentId: 1,
+                toSegmentId: 4,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                isPathTurn: true,
+                isJunctionBoxTurn: true,
+                segmentPath: [3],
+                instructionOpCode: null,
+                hasVisualInstruction: false,
+                hasCustomTTS: false,
+                turnGuidance: null,
+            },
+            't-unshielded-tio': {
+                id: 't-unshielded-tio',
+                fromSegmentId: 1,
+                toSegmentId: 5,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                instructionOpCode: null,
+                hasVisualInstruction: true,
+                hasCustomTTS: true,
+                turnGuidance: {
+                    exitSigns: [],
+                    towards: [],
+                    visualInstruction: ['Town Centre'],
+                    tts: 'Town Centre',
+                },
+            },
+            't-unfilled-b5201': {
+                id: 't-unfilled-b5201',
+                fromSegmentId: 1,
+                toSegmentId: 6,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                instructionOpCode: null,
+                hasVisualInstruction: false,
+                hasCustomTTS: false,
+                turnGuidance: null,
+            },
+        },
+    });
+
+    assert.deepEqual(collectMapTioPreviewEntries(sdk, [1, 2]), []);
+
+    const entries = collectMapTioPreviewEntries(sdk, [1]);
+    assert.deepEqual(
+        entries.map((e) => ({
+            turnId: e.guidanceTurn.id,
+            dir: e.direction.label,
+            isDownstream: e.isDownstream,
+            tts: e.guidance.tts,
+            hasCandidateKey: Boolean(e.candidateKey),
+        })),
+        [
+            { turnId: 't-left-a580', dir: 'Left', isDownstream: false, tts: 'A580 > Manchester', hasCandidateKey: true },
+            { turnId: 't-unshielded-tio', dir: 'Straight', isDownstream: false, tts: 'Town Centre', hasCandidateKey: false },
+            { turnId: 't-downstream-right-a580', dir: 'Right', isDownstream: true, tts: 'A580 > Liverpool', hasCandidateKey: true },
+        ]
+    );
 });

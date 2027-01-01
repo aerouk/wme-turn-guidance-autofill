@@ -16,6 +16,7 @@
     const SCRIPT_ID = 'turn-guidance-autofill';
     const SCRIPT_NAME = 'WME Turn Guidance Autofill';
     const CONTAINER_ID = 'tga-panel';
+    const MAP_PREVIEW_ID = 'tga-map-hud';
     const STYLE_ID = 'tga-styles';
     const HOVER_LAYER_NAME = 'turn-guidance-autofill-hover';
     const HIGHLIGHT_LAYER_NAME = 'turn-guidance-autofill-missing';
@@ -25,6 +26,7 @@
         showMissingTioDots: true,
         classifiedFromRoadsOnly: true,
         includeStreetsInHighlights: false,
+        showMapTioPreview: false,
     };
     const MIN_HIGHLIGHT_ZOOM = 15;
     const HIGHLIGHT_DEBOUNCE_MS = 100;
@@ -79,6 +81,7 @@
     let highlightDebounceTimer = null;
     let activeCandidateKey = null;
     let activeCandidate = null;
+    let preserveSelectionStateForSegmentId = null;
     let farTurnsExpanded = false;
     let settings = loadSettings();
     let isLeftHandTraffic = null;
@@ -130,6 +133,9 @@
                 includeStreetsInHighlights: typeof parsed?.includeStreetsInHighlights === 'boolean'
                     ? parsed.includeStreetsInHighlights
                     : DEFAULT_SETTINGS.includeStreetsInHighlights,
+                showMapTioPreview: typeof parsed?.showMapTioPreview === 'boolean'
+                    ? parsed.showMapTioPreview
+                    : DEFAULT_SETTINGS.showMapTioPreview,
             };
         } catch {
             return { ...DEFAULT_SETTINGS };
@@ -162,8 +168,24 @@
                 eventName,
                 eventHandler: () => {
                     if (eventName === 'wme-selection-changed') {
-                        farTurnsExpanded = false;
-                        clearActiveCandidate();
+                        const sel = sdk?.Editing?.getSelection?.();
+                        const keepingState = preserveSelectionStateForSegmentId != null && (
+                            !sel?.ids?.length ||
+                            (
+                                sel.objectType === 'segment' &&
+                                sel.ids.length === 1 &&
+                                Number(sel.ids[0]) === preserveSelectionStateForSegmentId
+                            )
+                        );
+                        if (keepingState) {
+                            if (sel?.ids?.length === 1) {
+                                preserveSelectionStateForSegmentId = null;
+                            }
+                        } else {
+                            preserveSelectionStateForSegmentId = null;
+                            farTurnsExpanded = false;
+                            clearActiveCandidate();
+                        }
                     }
                     ensureEditPanelObserver();
                     scheduleRender();
@@ -1799,6 +1821,118 @@
         return candidates;
     }
 
+    function collectMapTioPreviewEntries(wmeSdk, segmentIds, precomputedCandidates = null) {
+        if (!Array.isArray(segmentIds) || segmentIds.length !== 1) {
+            return [];
+        }
+        const segmentId = segmentIds[0];
+        const fromSegment = wmeSdk.DataModel.Segments.getById({ segmentId });
+        if (!fromSegment) {
+            return [];
+        }
+
+        const candidates = precomputedCandidates ?? getOutgoingTurnCandidates(wmeSdk, segmentIds);
+        const byTurnId = new Map();
+
+        const pickHighlight = (candidate, guidanceTurn) => {
+            if (guidanceTurn.id === candidate.actualTurn?.id) {
+                const targetSeg = candidate.actualToSegment || candidate.targetSegment;
+                return {
+                    ...candidate,
+                    viaSegments: targetSeg && targetSeg.id !== candidate.targetSegment?.id ? [targetSeg] : [],
+                    highlightFromSegment: candidate.actualFromSegment,
+                    highlightTurn: candidate.actualTurn,
+                };
+            }
+            const visualShield = Array.isArray(guidanceTurn.turnGuidance?.visualInstruction)
+                ? guidanceTurn.turnGuidance.visualInstruction.find((item) => item?.signText)
+                : null;
+            const match = visualShield && candidate.shieldTargets?.find(
+                (st) => st.shield.signText.toLowerCase() === visualShield.signText.trim().toLowerCase()
+            );
+            return match ? { ...candidate, targets: match.targets, viaSegments: match.viaSegments } : candidate;
+        };
+
+        for (const candidate of candidates) {
+            let guidanceTurn = null;
+            let direction = candidate.direction;
+
+            if (hasExistingVisualOrTts(candidate.turn)) {
+                guidanceTurn = candidate.turn;
+            } else if (candidate.actualTurn && hasExistingVisualOrTts(candidate.actualTurn)) {
+                guidanceTurn = candidate.actualTurn;
+                direction = describeTurnDirection(candidate.actualFromSegment, candidate.actualToSegment || candidate.targetSegment, guidanceTurn);
+            } else if (candidate.isFarTurn) {
+                const filledStep = inspectPathSteps(wmeSdk, fromSegment, candidate.turn).steps.find((s) => hasExistingVisualOrTts(s.turn));
+                if (filledStep) {
+                    guidanceTurn = filledStep.turn;
+                    direction = describeTurnDirection(filledStep.fromSegment, filledStep.toSegment, guidanceTurn);
+                }
+            }
+
+            if (guidanceTurn && !byTurnId.has(guidanceTurn.id)) {
+                byTurnId.set(guidanceTurn.id, {
+                    guidanceTurn,
+                    entryTurn: candidate.turn,
+                    candidateKey: candidate.canEdit ? candidate.candidateKey : null,
+                    direction,
+                    guidance: guidanceTurn.turnGuidance,
+                    isDownstream: guidanceTurn.id !== candidate.turn.id,
+                    isFarTurn: candidate.isFarTurn,
+                    highlightCandidate: pickHighlight(candidate, guidanceTurn),
+                });
+            }
+        }
+
+        let directTurns = [];
+        try {
+            directTurns = wmeSdk.DataModel.Turns.getTurnsFromSegment({ segmentId });
+        } catch {
+            // Ignore when turns cannot be queried.
+        }
+
+        for (const turn of directTurns) {
+            if (
+                !turn?.isAllowed || turn.isUTurn || turn.toSegmentId === turn.fromSegmentId ||
+                isExcludedPathTurn(wmeSdk, turn) || byTurnId.has(turn.id) || !hasExistingVisualOrTts(turn)
+            ) {
+                continue;
+            }
+            const toSegment = wmeSdk.DataModel.Segments.getById({ segmentId: turn.toSegmentId });
+            if (!toSegment) {
+                continue;
+            }
+            const viaSegments = (turn.segmentPath || [])
+                .map((id) => wmeSdk.DataModel.Segments.getById({ segmentId: id }))
+                .filter(Boolean);
+
+            byTurnId.set(turn.id, {
+                guidanceTurn: turn,
+                entryTurn: turn,
+                candidateKey: null,
+                direction: describeTurnDirection(fromSegment, toSegment, turn),
+                guidance: turn.turnGuidance,
+                isDownstream: false,
+                isFarTurn: getFarTurnKind(turn) !== null,
+                highlightCandidate: {
+                    fromSegment,
+                    toSegment,
+                    targetSegment: toSegment,
+                    targets: [{ segment: toSegment, fwd: Boolean(turn.toSegmentFwd) }],
+                    viaSegments,
+                    turn,
+                },
+            });
+        }
+
+        return Array.from(byTurnId.values()).sort((a, b) => (
+            Number(b.entryTurn.fromSegmentFwd) - Number(a.entryTurn.fromSegmentFwd) ||
+            a.direction.order - b.direction.order ||
+            Number(a.isDownstream) - Number(b.isDownstream) ||
+            String(a.guidanceTurn.id).localeCompare(String(b.guidanceTurn.id))
+        ));
+    }
+
     function applyTurnAutofill(wmeSdk, turnId, options = {}) {
         const turn = wmeSdk.DataModel.Turns.getById({ turnId });
         if (
@@ -2902,6 +3036,41 @@
         updateSidebarStatus(null);
         container.appendChild(sidebarCountEl);
 
+        const expSection = document.createElement('div');
+        expSection.className = 'tga-sidebar-section';
+
+        const previewRow = document.createElement('label');
+        previewRow.className = 'tga-sidebar-toggle';
+
+        const previewCheckbox = document.createElement('input');
+        previewCheckbox.type = 'checkbox';
+        previewCheckbox.checked = settings.showMapTioPreview;
+
+        const previewLabel = document.createElement('span');
+        previewLabel.textContent = 'Preview turn instructions on map';
+
+        const expPill = document.createElement('span');
+        expPill.className = 'tga-exp-pill';
+        expPill.textContent = 'Beta';
+
+        previewRow.appendChild(previewCheckbox);
+        previewRow.appendChild(previewLabel);
+        previewRow.appendChild(expPill);
+        expSection.appendChild(previewRow);
+
+        const previewHint = document.createElement('div');
+        previewHint.className = 'tga-sidebar-hint';
+        previewHint.textContent = 'Shows Waze-style turn banners (including downstream turns with guidance and TTS) in the top-left of the map when a segment is selected.';
+        expSection.appendChild(previewHint);
+
+        previewCheckbox.addEventListener('change', () => {
+            settings.showMapTioPreview = previewCheckbox.checked;
+            saveSettings();
+            scheduleRender();
+        });
+
+        container.appendChild(expSection);
+
         return container;
     }
 
@@ -2924,6 +3093,231 @@
                 : `Showing ${dotCount} turns in view`;
         } else {
             sidebarCountEl.textContent = 'Ready';
+        }
+    }
+
+    // =========================================================================
+    // UI: Map Turn Instruction Preview HUD
+    // =========================================================================
+
+    const HUD_ARROW_SVGS = {
+        roundabout: '<circle cx="14" cy="15" r="5.5"/><path d="M14 25V20.5M18 11L22 7M17.5 6.5H22.5V11.5"/>',
+        uturn: '<path d="M19 24V11A5 5 0 0 0 9 11V19M5 15L9 19L13 15"/>',
+        left: '<path d="M19 24V13A3 3 0 0 0 16 10H7M11 6L7 10L11 14"/>',
+        right: '<path d="M9 24V13A3 3 0 0 1 12 10H21M17 6L21 10L17 14"/>',
+        slightLeft: '<path d="M18 24V16L9 7M9 13V7H15"/>',
+        slightRight: '<path d="M10 24V16L19 7M13 7H19V13"/>',
+        sharpLeft: '<path d="M19 24V11L7 19M8 13L7 19L13 19"/>',
+        sharpRight: '<path d="M9 24V11L21 19M15 19L21 19L20 13"/>',
+        straight: '<path d="M14 24V6M9 11L14 6L19 11"/>',
+    };
+    const HUD_SPEAKER_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M2 6v4h2.8L8.5 13V3L4.8 6H2zm9.3-1.4a.75.75 0 0 0-1.06 1.06 3.5 3.5 0 0 1 0 4.56.75.75 0 1 0 1.06 1.06 5 5 0 0 0 0-6.68zm1.9-1.9a.75.75 0 0 0-1.06 1.06 6.2 6.2 0 0 1 0 8.48.75.75 0 1 0 1.06 1.06 7.7 7.7 0 0 0 0-10.6z"/></svg>';
+
+    function getManeuverArrowHtml(direction, opCode) {
+        const label = direction?.label || '';
+        const key = (opCode === 'ROUNDABOUT_ENTER' || label === 'Roundabout' || label === 'Roundabout exit') ? 'roundabout'
+            : opCode === 'UTURN' ? 'uturn'
+            : (opCode === 'TURN_LEFT' || label === 'Left') ? 'left'
+            : (opCode === 'TURN_RIGHT' || label === 'Right') ? 'right'
+            : (opCode === 'KEEP_LEFT' || opCode === 'EXIT_LEFT' || label === 'Keep left' || label === 'Slight left') ? 'slightLeft'
+            : (opCode === 'KEEP_RIGHT' || opCode === 'EXIT_RIGHT' || label === 'Keep right' || label === 'Slight right') ? 'slightRight'
+            : label === 'Sharp left' ? 'sharpLeft'
+            : label === 'Sharp right' ? 'sharpRight'
+            : 'straight';
+        return `<svg viewBox="0 0 28 28" width="26" height="26" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${HUD_ARROW_SVGS[key]}</svg>`;
+    }
+
+    function appendGuidanceEntries(container, entries, textClass, shieldClass) {
+        const addSpan = (text) => {
+            if (!text) return;
+            const span = document.createElement('span');
+            span.className = textClass;
+            span.textContent = text;
+            container.appendChild(span);
+        };
+        for (const item of entries || []) {
+            if (typeof item === 'string') {
+                addSpan(item.trim());
+            } else if (item && typeof item === 'object') {
+                const signText = typeof item.signText === 'string' ? item.signText.trim() : '';
+                if (item.id != null && signText) {
+                    const img = document.createElement('img');
+                    img.className = shieldClass;
+                    img.src = getShieldImageUrl(sdk, { id: item.id, signText });
+                    img.alt = signText;
+                    img.addEventListener('error', () => img.remove());
+                    container.appendChild(img);
+                } else {
+                    addSpan(signText);
+                }
+                addSpan(typeof item.direction === 'string' ? item.direction.trim() : '');
+            }
+        }
+    }
+
+    function handleHudTtsClick(ttsText, entry) {
+        // Hook point for WME's native TTS reader once wired up.
+        void ttsText;
+        void entry;
+    }
+
+    function openFeatureEditorForSegment(segmentId) {
+        if (segmentId == null || typeof sdk?.Editing?.setSelection !== 'function') {
+            return;
+        }
+        preserveSelectionStateForSegmentId = segmentId;
+        setTimeout(() => {
+            if (preserveSelectionStateForSegmentId === segmentId) {
+                preserveSelectionStateForSegmentId = null;
+            }
+        }, 400);
+        try {
+            sdk.Editing.clearSelection?.();
+            sdk.Editing.setSelection({ selection: { objectType: 'segment', ids: [segmentId] } });
+        } catch (err) {
+            preserveSelectionStateForSegmentId = null;
+            console.warn(`[${SCRIPT_NAME}] Could not switch to feature editor:`, err);
+        }
+    }
+
+    function buildMapTioPreviewCard(entry) {
+        const card = document.createElement('div');
+        card.className = 'tga-hud-card';
+        if (entry.candidateKey && entry.candidateKey === activeCandidateKey) {
+            card.classList.add('is-active');
+        }
+        if (entry.candidateKey) {
+            card.classList.add('is-clickable');
+            card.title = 'Click to edit this turn instruction in the sidebar';
+        }
+
+        const main = document.createElement('div');
+        main.className = 'tga-hud-main';
+
+        const iconBox = document.createElement('div');
+        iconBox.className = 'tga-hud-icon';
+        iconBox.title = entry.direction?.label || 'Turn';
+        iconBox.innerHTML = getManeuverArrowHtml(entry.direction, entry.guidanceTurn?.instructionOpCode);
+
+        const body = document.createElement('div');
+        body.className = 'tga-hud-body';
+
+        const topRow = document.createElement('div');
+        topRow.className = 'tga-hud-top-row';
+        const dist = document.createElement('span');
+        dist.className = 'tga-hud-dist';
+        dist.textContent = '200 yd';
+        topRow.appendChild(dist);
+
+        const exitText = entry.guidance?.exitSigns?.[0]?.description?.trim() || '';
+        if (exitText) {
+            const exitBadge = document.createElement('span');
+            exitBadge.className = 'tga-hud-exit';
+            exitBadge.textContent = exitText;
+            exitBadge.title = `Exit ${exitText}`;
+            topRow.appendChild(exitBadge);
+        }
+        body.appendChild(topRow);
+
+        for (const [items, rowCls, textCls, shieldCls] of [
+            [entry.guidance?.visualInstruction, 'tga-hud-visual', 'tga-hud-dest', 'tga-hud-shield'],
+            [entry.guidance?.towards, 'tga-hud-towards', 'tga-hud-towards-text', 'tga-hud-towards-shield'],
+        ]) {
+            if (Array.isArray(items) && items.length > 0) {
+                const row = document.createElement('div');
+                row.className = rowCls;
+                appendGuidanceEntries(row, items, textCls, shieldCls);
+                if (row.childNodes.length > 0) {
+                    body.appendChild(row);
+                }
+            }
+        }
+
+        main.append(iconBox, body);
+        card.appendChild(main);
+
+        const ttsText = typeof entry.guidance?.tts === 'string' ? entry.guidance.tts.trim() : '';
+        if (ttsText) {
+            const ttsBtn = document.createElement('button');
+            ttsBtn.type = 'button';
+            ttsBtn.className = 'tga-hud-tts';
+            ttsBtn.dataset.ttsText = ttsText;
+            ttsBtn.title = `TTS: ${ttsText}`;
+            ttsBtn.innerHTML = HUD_SPEAKER_SVG;
+            const ttsSpan = document.createElement('span');
+            ttsSpan.className = 'tga-hud-tts-text';
+            ttsSpan.textContent = ttsText;
+            ttsBtn.appendChild(ttsSpan);
+            ttsBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                handleHudTtsClick(ttsText, entry);
+            });
+            card.appendChild(ttsBtn);
+        }
+
+        card.addEventListener('mouseenter', () => highlightTurn(entry.highlightCandidate));
+        card.addEventListener('mouseleave', restoreOrClearHighlight);
+
+        if (entry.candidateKey) {
+            card.addEventListener('click', () => {
+                const gp = document.querySelector('#segment-edit-general');
+                const editorVisible = Boolean(gp && gp.offsetParent !== null);
+                if (editorVisible && activeCandidateKey === entry.candidateKey) {
+                    clearActiveCandidate();
+                } else {
+                    activeCandidateKey = entry.candidateKey;
+                    activeCandidate = entry.highlightCandidate;
+                    if (entry.isFarTurn) {
+                        farTurnsExpanded = true;
+                    }
+                    highlightTurn(entry.highlightCandidate);
+                    if (!editorVisible) {
+                        openFeatureEditorForSegment(entry.entryTurn?.fromSegmentId);
+                    }
+                }
+                scheduleRender();
+            });
+        }
+
+        return card;
+    }
+
+    function clearMapTioPreview() {
+        document.getElementById(MAP_PREVIEW_ID)?.remove();
+    }
+
+    function renderMapTioPreview(segmentIds, candidates = null) {
+        if (!settings.showMapTioPreview || !Array.isArray(segmentIds) || segmentIds.length !== 1) {
+            clearMapTioPreview();
+            return;
+        }
+        const entries = collectMapTioPreviewEntries(sdk, segmentIds, candidates);
+        let host = null;
+        try {
+            host = sdk?.Map?.getMapViewportElement?.() || null;
+        } catch {
+            // Fall through to DOM query.
+        }
+        host ||= document.querySelector('#WazeMap, .olMapViewport');
+        if (entries.length === 0 || !host) {
+            clearMapTioPreview();
+            return;
+        }
+
+        const hud = document.createElement('div');
+        hud.id = MAP_PREVIEW_ID;
+        for (const eventType of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'dblclick', 'wheel']) {
+            hud.addEventListener(eventType, (e) => e.stopPropagation());
+        }
+        for (const entry of entries) {
+            hud.appendChild(buildMapTioPreviewCard(entry));
+        }
+
+        const existing = document.getElementById(MAP_PREVIEW_ID);
+        if (existing) {
+            existing.replaceWith(hud);
+        } else {
+            host.appendChild(hud);
         }
     }
 
@@ -3820,24 +4214,13 @@
             activeCandidateKey = null;
             activeCandidate = null;
             existingPanel?.remove();
-            return;
-        }
-
-        const generalPanel = document.querySelector('#segment-edit-general');
-        if (!generalPanel) {
+            clearMapTioPreview();
             return;
         }
 
         const segmentIds = selection.ids.map(Number).filter((id) => !Number.isNaN(id));
         const candidates = getOutgoingTurnCandidates(sdk, segmentIds);
         const missingShieldSuggestions = getMissingShieldSuggestions(sdk, segmentIds);
-
-        if (candidates.length === 0 && missingShieldSuggestions.length === 0) {
-            activeCandidateKey = null;
-            activeCandidate = null;
-            existingPanel?.remove();
-            return;
-        }
 
         const matchedActive = candidates.find(
             (c) => c.candidateKey === activeCandidateKey && c.canEdit
@@ -3847,6 +4230,20 @@
             activeCandidate = null;
         } else {
             activeCandidate = matchedActive;
+        }
+
+        renderMapTioPreview(segmentIds, candidates);
+
+        const generalPanel = document.querySelector('#segment-edit-general');
+        if (!generalPanel) {
+            return;
+        }
+
+        if (candidates.length === 0 && missingShieldSuggestions.length === 0) {
+            activeCandidateKey = null;
+            activeCandidate = null;
+            existingPanel?.remove();
+            return;
         }
 
         const panel = document.createElement('div');
@@ -4897,6 +5294,68 @@
                 padding-top: 6px;
                 border-top: 1px solid var(--hairline, #e8eaed);
             }
+            .tga-sidebar-section {
+                display: flex; flex-direction: column; gap: 6px;
+                padding-top: 8px; border-top: 1px solid var(--hairline, #e8eaed);
+            }
+            .tga-exp-pill {
+                margin-left: auto; padding: 1px 5px; border-radius: 4px;
+                background: #eef2ff; color: #4338ca;
+                font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em;
+            }
+            #${MAP_PREVIEW_ID}, #${MAP_PREVIEW_ID} * { box-sizing: border-box; }
+            #${MAP_PREVIEW_ID} {
+                position: absolute; top: 48px; left: 12px; z-index: 1000;
+                display: flex; flex-direction: column; gap: 8px;
+                width: 268px; max-height: calc(100% - 96px); overflow-y: auto; padding: 2px;
+                pointer-events: none; font-family: inherit;
+            }
+            #${MAP_PREVIEW_ID} .tga-hud-card {
+                pointer-events: auto; border-radius: 10px; overflow: hidden;
+                background: #111; color: #fff;
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+                transition: border-color 0.12s ease, box-shadow 0.12s ease;
+            }
+            #${MAP_PREVIEW_ID} .tga-hud-card.is-clickable { cursor: pointer; }
+            #${MAP_PREVIEW_ID} .tga-hud-card:hover, #${MAP_PREVIEW_ID} .tga-hud-card.is-active {
+                border-color: #0099ff;
+                box-shadow: 0 0 0 1px #0099ff, 0 4px 16px rgba(0, 153, 255, 0.35);
+            }
+            #${MAP_PREVIEW_ID} .tga-hud-main { display: flex; align-items: center; gap: 10px; padding: 10px 11px; }
+            #${MAP_PREVIEW_ID} .tga-hud-icon {
+                flex: 0 0 44px; width: 44px; height: 44px; border-radius: 8px; background: #22262b;
+                display: flex; align-items: center; justify-content: center;
+            }
+            #${MAP_PREVIEW_ID} .tga-hud-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+            #${MAP_PREVIEW_ID} .tga-hud-top-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+            #${MAP_PREVIEW_ID} .tga-hud-dist { font-size: 15px; font-weight: 800; line-height: 1.15; letter-spacing: -0.01em; }
+            #${MAP_PREVIEW_ID} .tga-hud-exit {
+                flex: 0 0 auto; padding: 1px 6px; border: 1.5px solid #fff; border-radius: 3px;
+                background: #000; color: #fff; font-size: 11px; font-weight: 800; line-height: 1.2;
+            }
+            #${MAP_PREVIEW_ID} .tga-hud-visual, #${MAP_PREVIEW_ID} .tga-hud-towards {
+                display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0;
+            }
+            #${MAP_PREVIEW_ID} .tga-hud-shield, #${MAP_PREVIEW_ID} .tga-hud-towards-shield {
+                flex: 0 0 auto; object-fit: contain; display: block;
+            }
+            #${MAP_PREVIEW_ID} .tga-hud-shield { height: 28px; max-width: 64px; margin: -4px 0; }
+            #${MAP_PREVIEW_ID} .tga-hud-towards-shield { height: 20px; max-width: 48px; margin: -2px 0; }
+            #${MAP_PREVIEW_ID} .tga-hud-dest, #${MAP_PREVIEW_ID} .tga-hud-towards-text {
+                color: #26b8ff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
+            }
+            #${MAP_PREVIEW_ID} .tga-hud-dest { font-size: 15px; font-weight: 800; line-height: 1.2; }
+            #${MAP_PREVIEW_ID} .tga-hud-towards-text { font-size: 12.5px; font-weight: 700; line-height: 1.25; }
+            #${MAP_PREVIEW_ID} .tga-hud-tts {
+                display: flex; align-items: center; justify-content: center; gap: 6px;
+                width: 100%; margin: 0; padding: 6px 10px; border: none;
+                border-top: 1px solid rgba(255, 255, 255, 0.08);
+                background: #1c1f24; color: #c2c7ce;
+                font-size: 11px; font-weight: 500; line-height: 1.25; cursor: default;
+            }
+            #${MAP_PREVIEW_ID} .tga-hud-tts svg { flex: 0 0 auto; opacity: 0.8; }
+            #${MAP_PREVIEW_ID} .tga-hud-tts-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         `;
         document.head.appendChild(style);
     }
@@ -4945,6 +5404,7 @@
             isSameRoadAndType,
             isStraightWithoutHardInstruction,
             getOutgoingTurnCandidates,
+            collectMapTioPreviewEntries,
             applyTurnAutofill,
             computeSegmentStreetViewTarget,
             openStreetViewForSegment,
