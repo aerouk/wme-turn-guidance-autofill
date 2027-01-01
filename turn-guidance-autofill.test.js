@@ -4560,7 +4560,7 @@ test('single highway off-ramp reaching a roundabout and direct branches to the s
     assert.equal(candidates[0].turn.id, 't-m66-exit');
     assert.equal(candidates[0].shield.signText, 'A58');
     assert.deepEqual(candidates[0].availableShields.map((s) => s.signText), ['A58']);
-    assert.deepEqual(candidates[0].targetSegments.map((s) => s.id).sort((a, b) => a - b), [6, 7]);
+    assert.deepEqual(candidates[0].targets.map((t) => t.segment.id).sort((a, b) => a - b), [6, 7]);
     assert.equal(candidates[0].hintedExitNumber, '2');
 
     // Matching the roundabout's A58 > Bolton / Towards Bury TIO keeps Bolton & Bury
@@ -4710,7 +4710,7 @@ test('single highway off-ramp reaching multiple distinct crossing shields merges
     assert.deepEqual(
         candidates[0].shieldTargets.map((entry) => ({
             signText: entry.shield.signText,
-            targetIds: entry.targetSegments.map((s) => s.id),
+            targetIds: entry.targets.map((t) => t.segment.id),
             suggestionDest: entry.suggestion?.fields?.destination ?? null,
             suggestionTowards: entry.suggestion?.fields?.towards ?? null,
             suggestionTts: entry.suggestion?.fields?.tts ?? null,

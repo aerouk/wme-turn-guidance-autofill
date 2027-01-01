@@ -759,27 +759,14 @@
         };
     }
 
-    function mergeUniqueSegments(a, b) {
-        const merged = [];
-        for (const seg of [...(a || []), ...(b || [])]) {
-            if (seg && !merged.some((s) => s.id === seg.id)) {
-                merged.push(seg);
-            }
-        }
-        return merged;
-    }
-
-    function mergeUniqueLookups(a, b) {
+    function mergeUniqueBy(items, getKey) {
         const merged = [];
         const seen = new Set();
-        for (const item of [...(a || []), ...(b || [])]) {
-            if (!item || item.segmentId == null) {
-                continue;
-            }
-            const key = `${item.segmentId}:${Boolean(item.fwd)}`;
-            if (!seen.has(key)) {
+        for (const item of items) {
+            const key = item ? getKey(item) : null;
+            if (key != null && !seen.has(key)) {
                 seen.add(key);
-                merged.push({ segmentId: item.segmentId, fwd: Boolean(item.fwd) });
+                merged.push(item);
             }
         }
         return merged;
@@ -796,26 +783,21 @@
         for (const entry of entries) {
             const key = `${entry.shield.id}:${entry.shield.signText}`;
             const existing = byShieldKey.get(key);
-            const entryTargets = Array.isArray(entry.targetSegments) && entry.targetSegments.length > 0
-                ? entry.targetSegments
-                : (entry.segment ? [entry.segment] : []);
-            const entryLookups = Array.isArray(entry.targetLookups) && entry.targetLookups.length > 0
-                ? entry.targetLookups
-                : (entry.segment ? [{ segmentId: entry.segment.id, fwd: Boolean(entry.fwd) }] : []);
+            const entryTargets = Array.isArray(entry.targets) && entry.targets.length > 0
+                ? entry.targets
+                : (entry.segment ? [{ segment: entry.segment, fwd: Boolean(entry.fwd) }] : []);
             if (!existing) {
-                byShieldKey.set(key, {
-                    ...entry,
-                    targetSegments: [...entryTargets],
-                    targetLookups: [...entryLookups],
-                });
+                byShieldKey.set(key, { ...entry, targets: [...entryTargets] });
             } else {
                 const winner = entryScore(entry) > entryScore(existing) ? entry : existing;
                 byShieldKey.set(key, {
                     ...winner,
-                    targetSegments: mergeUniqueSegments(existing.targetSegments, entryTargets),
-                    targetLookups: mergeUniqueLookups(existing.targetLookups, entryLookups),
+                    targets: mergeUniqueBy(
+                        [...existing.targets, ...entryTargets],
+                        (t) => `${t.segment?.id}:${Boolean(t.fwd)}`
+                    ),
                     viaSegments: winner.viaSegments
-                        ? mergeUniqueSegments(existing.viaSegments, entry.viaSegments)
+                        ? mergeUniqueBy([...(existing.viaSegments || []), ...(entry.viaSegments || [])], (s) => s.id)
                         : winner.viaSegments,
                 });
             }
@@ -1276,18 +1258,14 @@
                 availableShields: rankedRamp.map((e) => e.shield),
                 shieldTargets: rankedRamp.map((e) => ({
                     shield: e.shield,
-                    targetSegment: e.segment,
-                    targetSegmentFwd: e.fwd,
-                    targetSegments: e.targetSegments,
-                    targetLookups: e.targetLookups,
+                    targets: e.targets,
                     viaSegments: e.viaSegments,
                 })),
                 hintedExitNumber: fromSegment?.roadType !== ROAD_TYPE_RAMP ? rampHintedExitNumber : null,
                 targetSegmentId: primary.segment.id,
                 targetSegmentFwd: primary.fwd,
                 targetSegment: primary.segment,
-                targetSegments: primary.targetSegments,
-                targetLookups: primary.targetLookups,
+                targets: primary.targets,
                 viaSegmentIds: primary.viaSegmentIds,
                 viaSegments: primary.viaSegments,
                 viaType: primary.viaType,
@@ -1582,18 +1560,12 @@
         // When a turn resolves via an unnamed crossover or ramp to a downstream target road,
         // only look up existing TIOs turning onto that final target road — never turns into the
         // shared intermediate unnamed segment (which may belong to a different destination road).
-        const lookups = (Array.isArray(resolvedTarget?.targetLookups) && resolvedTarget.targetLookups.length > 0)
-            ? resolvedTarget.targetLookups
+        const lookups = Array.isArray(resolvedTarget?.targets) && resolvedTarget.targets.length > 0
+            ? resolvedTarget.targets.map((t) => ({ segmentId: t.segment.id, fwd: Boolean(t.fwd) }))
             : [
-                (resolvedTarget && resolvedTarget.targetSegmentId != null)
-                    ? {
-                        segmentId: resolvedTarget.targetSegmentId,
-                        fwd: resolvedTarget.targetSegmentFwd,
-                    }
-                    : {
-                        segmentId: targetTurn.toSegmentId,
-                        fwd: targetTurn.toSegmentFwd,
-                    },
+                resolvedTarget?.targetSegmentId != null
+                    ? { segmentId: resolvedTarget.targetSegmentId, fwd: resolvedTarget.targetSegmentFwd }
+                    : { segmentId: targetTurn.toSegmentId, fwd: targetTurn.toSegmentFwd },
             ];
 
         const excludedTurnIds = new Set([targetTurn.id]);
@@ -1761,9 +1733,7 @@
                                 ? null
                                 : findSuggestedTurnGuidance(wmeSdk, turn, entry.shield, {
                                     ...resolved,
-                                    targetSegmentId: entry.targetSegment.id,
-                                    targetSegmentFwd: entry.targetSegmentFwd,
-                                    targetLookups: entry.targetLookups,
+                                    targets: entry.targets,
                                 }),
                         }))
                         : null;
@@ -1787,7 +1757,7 @@
                         targetSegmentId: resolved.targetSegmentId,
                         targetSegmentFwd: resolved.targetSegmentFwd,
                         targetSegment: resolved.targetSegment,
-                        targetSegments: resolved.targetSegments || (resolved.targetSegment ? [resolved.targetSegment] : []),
+                        targets: resolved.targets || (resolved.targetSegment ? [{ segment: resolved.targetSegment, fwd: Boolean(resolved.targetSegmentFwd) }] : []),
                         viaSegmentIds: resolved.viaSegmentIds,
                         viaSegments: resolved.viaSegments,
                         viaType: resolved.viaType,
@@ -2733,8 +2703,8 @@
             });
         }
 
-        const targetSegments = Array.isArray(candidate.targetSegments) && candidate.targetSegments.length > 0
-            ? candidate.targetSegments
+        const targetSegments = Array.isArray(candidate.targets) && candidate.targets.length > 0
+            ? mergeUniqueBy(candidate.targets.map((t) => t.segment), (s) => s.id)
             : [candidate.targetSegment || candidate.toSegment].filter(Boolean);
         targetSegments.forEach((targetSeg, idx) => {
             const targetGeom = targetSeg?.geometry;
@@ -3212,15 +3182,9 @@
 
         const getHighlightCandidateForShield = (shield) => {
             const match = getShieldTarget(shield);
-            if (!match) {
-                return candidate;
-            }
-            return {
-                ...candidate,
-                targetSegment: match.targetSegment,
-                targetSegments: match.targetSegments,
-                viaSegments: match.viaSegments,
-            };
+            return match
+                ? { ...candidate, targets: match.targets, viaSegments: match.viaSegments }
+                : candidate;
         };
 
         const getSuggestionForShield = (shield) => (
@@ -3323,42 +3287,10 @@
             sugContainer.appendChild(sugBox);
         };
 
-        const initialSuggestion = getSuggestionForShield(selectedShield);
-        renderSuggestionBox(initialSuggestion);
-
-        const initialDest = existingFields
-            ? existingFields.destination
-            : (initialSuggestion?.fields?.destination || selectedShield.direction || '');
-        const initialTowards = existingFields
-            ? existingFields.towards
-            : (initialSuggestion?.fields?.towards || '');
         const existingExit = existingGuidance?.exitSigns?.[0] || candidate.turn?.turnGuidance?.exitSigns?.[0];
-        const initialExitSign = existingFields
-            ? existingFields.exitSign
-            : (
-                existingExit?.description?.trim() ||
-                candidate.hintedExitNumber ||
-                initialSuggestion?.fields?.exitSign ||
-                ''
-            );
-        let activeExitSignId = (
-            existingFields?.exitSignId ??
-            initialSuggestion?.fields?.exitSignId ??
-            existingExit?.id ??
-            findDefaultExitSignId(sdk, candidate.fromSegment?.id)
-        );
-        const initialDefaultTts = formatDefaultTts(selectedShield.signText, initialDest, initialExitSign);
-        const initialTts = existingFields
-            ? (existingFields.tts || initialDefaultTts)
-            : (initialSuggestion?.fields?.tts || initialDefaultTts);
-        let destManuallyEdited = false;
-        let towardsManuallyEdited = false;
-        let exitManuallyEdited = false;
-        let ttsUserEdited = false;
-        let ttsManuallyEdited = Boolean(
-            (existingFields?.tts && existingFields.tts !== initialDefaultTts) ||
-            (!existingFields && initialSuggestion?.fields?.tts && initialSuggestion.fields.tts !== initialDefaultTts)
-        );
+        let activeExitSignId = null;
+        let ttsCustom = false;
+        const edited = { dest: false, towards: false, exit: false, tts: false };
 
         const form = document.createElement('div');
         form.className = 'tga-form';
@@ -3422,12 +3354,10 @@
         exitInput.placeholder = 'Exit';
         exitInput.setAttribute('aria-label', 'Exit sign');
         exitInput.title = 'Optional exit sign number (leave blank to omit)';
-        exitInput.value = initialExitSign;
-        exitInput.classList.toggle('has-value', initialExitSign.trim() !== '');
         exitInput.addEventListener('input', () => {
-            exitManuallyEdited = true;
+            edited.exit = true;
             exitInput.classList.toggle('has-value', exitInput.value.trim() !== '');
-            if (!ttsManuallyEdited) {
+            if (!edited.tts && !ttsCustom) {
                 ttsField.input.value = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
             }
         });
@@ -3440,8 +3370,6 @@
 
         const bannerShield = document.createElement('img');
         bannerShield.className = 'tga-banner-shield';
-        bannerShield.src = getShieldImageUrl(sdk, selectedShield);
-        bannerShield.alt = selectedShield.signText;
         visualRow.appendChild(bannerShield);
 
         const destInput = document.createElement('input');
@@ -3449,7 +3377,6 @@
         destInput.className = 'tga-banner-dest-input';
         destInput.placeholder = 'Destination';
         destInput.setAttribute('aria-label', 'Main destination');
-        destInput.value = initialDest;
         visualRow.appendChild(destInput);
         bannerBody.appendChild(visualRow);
 
@@ -3458,7 +3385,6 @@
         towardsInput.className = 'tga-banner-towards-input';
         towardsInput.placeholder = 'Towards (optional)';
         towardsInput.setAttribute('aria-label', 'Towards');
-        towardsInput.value = initialTowards;
         bannerBody.appendChild(towardsInput);
 
         banner.appendChild(bannerBody);
@@ -3503,11 +3429,75 @@
         const ttsInput = document.createElement('input');
         ttsInput.type = 'text';
         ttsInput.className = 'tga-input';
-        ttsInput.placeholder = `${selectedShield.signText} > `;
-        ttsInput.value = initialTts;
         ttsWrapper.appendChild(ttsLabel);
         ttsWrapper.appendChild(ttsInput);
         const ttsField = { wrapper: ttsWrapper, input: ttsInput };
+
+        const applyActiveShield = (isInitial = false) => {
+            bannerShield.src = getShieldImageUrl(sdk, selectedShield);
+            bannerShield.alt = selectedShield.signText;
+            if (!bannerShield.isConnected) {
+                visualRow.prepend(bannerShield);
+            }
+            ttsField.input.placeholder = `${selectedShield.signText} > `;
+
+            const activeSug = getSuggestionForShield(selectedShield);
+            renderSuggestionBox(activeSug);
+
+            if (isInitial && existingFields) {
+                destInput.value = existingFields.destination;
+                towardsInput.value = existingFields.towards;
+                exitInput.value = existingFields.exitSign;
+                exitInput.classList.toggle('has-value', exitInput.value.trim() !== '');
+                activeExitSignId = (
+                    existingFields.exitSignId ??
+                    existingExit?.id ??
+                    findDefaultExitSignId(sdk, candidate.fromSegment?.id)
+                );
+                const defaultTts = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
+                ttsField.input.value = existingFields.tts || defaultTts;
+                ttsCustom = Boolean(existingFields.tts && existingFields.tts !== defaultTts);
+            } else if (!existingFields) {
+                if (!edited.dest) {
+                    destInput.value = activeSug?.fields?.destination || selectedShield.direction || '';
+                }
+                if (!edited.towards) {
+                    towardsInput.value = activeSug?.fields?.towards || '';
+                }
+                if (!edited.exit) {
+                    exitInput.value = (
+                        existingExit?.description?.trim() ||
+                        candidate.hintedExitNumber ||
+                        activeSug?.fields?.exitSign ||
+                        ''
+                    );
+                    exitInput.classList.toggle('has-value', exitInput.value.trim() !== '');
+                    activeExitSignId = (
+                        activeSug?.fields?.exitSignId ??
+                        existingExit?.id ??
+                        findDefaultExitSignId(sdk, candidate.fromSegment?.id)
+                    );
+                }
+                const defaultTts = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
+                if (!edited.tts) {
+                    ttsField.input.value = activeSug?.fields?.tts || defaultTts;
+                    ttsCustom = Boolean(activeSug?.fields?.tts && activeSug.fields.tts !== defaultTts);
+                }
+            } else if (!edited.tts && !ttsCustom) {
+                ttsField.input.value = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
+            }
+
+            for (const { btn, shieldOpt } of shieldButtons) {
+                btn.classList.toggle(
+                    'is-selected',
+                    shieldOpt.id === selectedShield.id && shieldOpt.signText === selectedShield.signText
+                );
+            }
+            if (!isInitial) {
+                highlightSelectedTarget();
+                updateOverflowState();
+            }
+        };
 
         let activeSymbolTarget = destInput;
         destInput.addEventListener('focus', () => {
@@ -3524,19 +3514,18 @@
         });
 
         destInput.addEventListener('input', () => {
-            destManuallyEdited = true;
-            if (!ttsManuallyEdited) {
+            edited.dest = true;
+            if (!edited.tts && !ttsCustom) {
                 ttsField.input.value = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
             }
             updateOverflowState();
         });
         towardsInput.addEventListener('input', () => {
-            towardsManuallyEdited = true;
+            edited.towards = true;
             updateOverflowState();
         });
         ttsField.input.addEventListener('input', () => {
-            ttsUserEdited = true;
-            ttsManuallyEdited = true;
+            edited.tts = true;
         });
 
         if (shieldBar) {
@@ -3545,9 +3534,6 @@
                 const optBtn = document.createElement('button');
                 optBtn.type = 'button';
                 optBtn.className = 'tga-shield-option';
-                if (shieldOpt.id === selectedShield.id && shieldOpt.signText === selectedShield.signText) {
-                    optBtn.classList.add('is-selected');
-                }
                 optBtn.title = `Use ${shieldOpt.signText} shield`;
 
                 const optImg = document.createElement('img');
@@ -3563,64 +3549,18 @@
                 optBtn.addEventListener('mouseenter', () => {
                     highlightTurn(getHighlightCandidateForShield(shieldOpt));
                 });
-
                 optBtn.addEventListener('click', () => {
                     selectedShield = shieldOpt;
-                    bannerShield.src = getShieldImageUrl(sdk, selectedShield);
-                    bannerShield.alt = selectedShield.signText;
-                    if (!bannerShield.isConnected) {
-                        visualRow.prepend(bannerShield);
-                    }
-                    ttsField.input.placeholder = `${selectedShield.signText} > `;
-
-                    const nextSuggestion = getSuggestionForShield(selectedShield);
-                    renderSuggestionBox(nextSuggestion);
-
-                    if (!existingFields) {
-                        if (!destManuallyEdited) {
-                            destInput.value = nextSuggestion?.fields?.destination || selectedShield.direction || '';
-                        }
-                        if (!towardsManuallyEdited) {
-                            towardsInput.value = nextSuggestion?.fields?.towards || '';
-                        }
-                        if (!exitManuallyEdited) {
-                            const nextExit = (
-                                existingExit?.description?.trim() ||
-                                candidate.hintedExitNumber ||
-                                nextSuggestion?.fields?.exitSign ||
-                                ''
-                            );
-                            exitInput.value = nextExit;
-                            exitInput.classList.toggle('has-value', nextExit.trim() !== '');
-                            activeExitSignId = (
-                                nextSuggestion?.fields?.exitSignId ??
-                                existingExit?.id ??
-                                findDefaultExitSignId(sdk, candidate.fromSegment?.id)
-                            );
-                        }
-                        const nextDefaultTts = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
-                        if (!ttsUserEdited) {
-                            ttsField.input.value = nextSuggestion?.fields?.tts || nextDefaultTts;
-                            ttsManuallyEdited = Boolean(
-                                nextSuggestion?.fields?.tts && nextSuggestion.fields.tts !== nextDefaultTts
-                            );
-                        }
-                    } else if (!ttsManuallyEdited) {
-                        ttsField.input.value = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
-                    }
-
-                    for (const b of shieldButtons) {
-                        b.classList.toggle('is-selected', b === optBtn);
-                    }
-                    highlightSelectedTarget();
-                    updateOverflowState();
+                    applyActiveShield(false);
                 });
 
-                shieldButtons.push(optBtn);
+                shieldButtons.push({ btn: optBtn, shieldOpt });
                 shieldPicker.appendChild(optBtn);
             }
             shieldPicker.addEventListener('mouseleave', highlightSelectedTarget);
         }
+
+        applyActiveShield(true);
 
         if (SYMBOLS.length > 0) {
             const symbolBar = document.createElement('div');
