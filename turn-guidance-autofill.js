@@ -759,6 +759,32 @@
         };
     }
 
+    function mergeUniqueSegments(a, b) {
+        const merged = [];
+        for (const seg of [...(a || []), ...(b || [])]) {
+            if (seg && !merged.some((s) => s.id === seg.id)) {
+                merged.push(seg);
+            }
+        }
+        return merged;
+    }
+
+    function mergeUniqueLookups(a, b) {
+        const merged = [];
+        const seen = new Set();
+        for (const item of [...(a || []), ...(b || [])]) {
+            if (!item || item.segmentId == null) {
+                continue;
+            }
+            const key = `${item.segmentId}:${Boolean(item.fwd)}`;
+            if (!seen.has(key)) {
+                seen.add(key);
+                merged.push({ segmentId: item.segmentId, fwd: Boolean(item.fwd) });
+            }
+        }
+        return merged;
+    }
+
     function rankRampShieldEntries(entries) {
         const byShieldKey = new Map();
         const entryScore = (e) => (
@@ -770,8 +796,28 @@
         for (const entry of entries) {
             const key = `${entry.shield.id}:${entry.shield.signText}`;
             const existing = byShieldKey.get(key);
-            if (!existing || entryScore(entry) > entryScore(existing)) {
-                byShieldKey.set(key, entry);
+            const entryTargets = Array.isArray(entry.targetSegments) && entry.targetSegments.length > 0
+                ? entry.targetSegments
+                : (entry.segment ? [entry.segment] : []);
+            const entryLookups = Array.isArray(entry.targetLookups) && entry.targetLookups.length > 0
+                ? entry.targetLookups
+                : (entry.segment ? [{ segmentId: entry.segment.id, fwd: Boolean(entry.fwd) }] : []);
+            if (!existing) {
+                byShieldKey.set(key, {
+                    ...entry,
+                    targetSegments: [...entryTargets],
+                    targetLookups: [...entryLookups],
+                });
+            } else {
+                const winner = entryScore(entry) > entryScore(existing) ? entry : existing;
+                byShieldKey.set(key, {
+                    ...winner,
+                    targetSegments: mergeUniqueSegments(existing.targetSegments, entryTargets),
+                    targetLookups: mergeUniqueLookups(existing.targetLookups, entryLookups),
+                    viaSegments: winner.viaSegments
+                        ? mergeUniqueSegments(existing.viaSegments, entry.viaSegments)
+                        : winner.viaSegments,
+                });
             }
         }
 
@@ -1228,10 +1274,20 @@
             results.push({
                 shield: primary.shield,
                 availableShields: rankedRamp.map((e) => e.shield),
+                shieldTargets: rankedRamp.map((e) => ({
+                    shield: e.shield,
+                    targetSegment: e.segment,
+                    targetSegmentFwd: e.fwd,
+                    targetSegments: e.targetSegments,
+                    targetLookups: e.targetLookups,
+                    viaSegments: e.viaSegments,
+                })),
                 hintedExitNumber: fromSegment?.roadType !== ROAD_TYPE_RAMP ? rampHintedExitNumber : null,
                 targetSegmentId: primary.segment.id,
                 targetSegmentFwd: primary.fwd,
                 targetSegment: primary.segment,
+                targetSegments: primary.targetSegments,
+                targetLookups: primary.targetLookups,
                 viaSegmentIds: primary.viaSegmentIds,
                 viaSegments: primary.viaSegments,
                 viaType: primary.viaType,
@@ -1526,15 +1582,19 @@
         // When a turn resolves via an unnamed crossover or ramp to a downstream target road,
         // only look up existing TIOs turning onto that final target road — never turns into the
         // shared intermediate unnamed segment (which may belong to a different destination road).
-        const lookup = (resolvedTarget && resolvedTarget.targetSegmentId != null)
-            ? {
-                segmentId: resolvedTarget.targetSegmentId,
-                fwd: resolvedTarget.targetSegmentFwd,
-            }
-            : {
-                segmentId: targetTurn.toSegmentId,
-                fwd: targetTurn.toSegmentFwd,
-            };
+        const lookups = (Array.isArray(resolvedTarget?.targetLookups) && resolvedTarget.targetLookups.length > 0)
+            ? resolvedTarget.targetLookups
+            : [
+                (resolvedTarget && resolvedTarget.targetSegmentId != null)
+                    ? {
+                        segmentId: resolvedTarget.targetSegmentId,
+                        fwd: resolvedTarget.targetSegmentFwd,
+                    }
+                    : {
+                        segmentId: targetTurn.toSegmentId,
+                        fwd: targetTurn.toSegmentFwd,
+                    },
+            ];
 
         const excludedTurnIds = new Set([targetTurn.id]);
         if (resolvedTarget?.actualTurn?.id != null) {
@@ -1544,31 +1604,33 @@
         let best = null;
         let bestScore = 0;
 
-        let incomingTurns;
-        try {
-            incomingTurns = wmeSdk.DataModel.Turns.getTurnsToSegment({ segmentId: lookup.segmentId });
-        } catch {
-            return null;
-        }
-
-        for (const otherTurn of incomingTurns) {
-            if (!otherTurn || excludedTurnIds.has(otherTurn.id)) {
-                continue;
-            }
-            if (!otherTurn.isAllowed || otherTurn.isUTurn) {
-                continue;
-            }
-            if (otherTurn.toSegmentId !== lookup.segmentId || otherTurn.toSegmentFwd !== lookup.fwd) {
-                continue;
-            }
-            if (!otherTurn.turnGuidance || !hasExistingVisualOrTts(otherTurn)) {
+        for (const lookup of lookups) {
+            let incomingTurns;
+            try {
+                incomingTurns = wmeSdk.DataModel.Turns.getTurnsToSegment({ segmentId: lookup.segmentId });
+            } catch {
                 continue;
             }
 
-            const score = scoreSuggestedGuidance(otherTurn.turnGuidance, targetShield);
-            if (score > bestScore) {
-                bestScore = score;
-                best = otherTurn;
+            for (const otherTurn of incomingTurns) {
+                if (!otherTurn || excludedTurnIds.has(otherTurn.id)) {
+                    continue;
+                }
+                if (!otherTurn.isAllowed || otherTurn.isUTurn) {
+                    continue;
+                }
+                if (otherTurn.toSegmentId !== lookup.segmentId || otherTurn.toSegmentFwd !== lookup.fwd) {
+                    continue;
+                }
+                if (!otherTurn.turnGuidance || !hasExistingVisualOrTts(otherTurn)) {
+                    continue;
+                }
+
+                const score = scoreSuggestedGuidance(otherTurn.turnGuidance, targetShield);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = otherTurn;
+                }
             }
         }
 
@@ -1692,9 +1754,26 @@
                         ? describeTurnDirection(actualFromSegment, actualToSegment, actualTurn)
                         : resolvedDirection;
 
+                    const shieldTargets = Array.isArray(resolved.shieldTargets)
+                        ? resolved.shieldTargets.map((entry) => ({
+                            ...entry,
+                            suggestion: alreadyFilled
+                                ? null
+                                : findSuggestedTurnGuidance(wmeSdk, turn, entry.shield, {
+                                    ...resolved,
+                                    targetSegmentId: entry.targetSegment.id,
+                                    targetSegmentFwd: entry.targetSegmentFwd,
+                                    targetLookups: entry.targetLookups,
+                                }),
+                        }))
+                        : null;
+
                     const suggestion = alreadyFilled
                         ? null
-                        : findSuggestedTurnGuidance(wmeSdk, turn, resolved.shield, resolved);
+                        : (
+                            shieldTargets?.[0]?.suggestion ??
+                            findSuggestedTurnGuidance(wmeSdk, turn, resolved.shield, resolved)
+                        );
 
                     const hintedExitNumber = fromSegment?.roadType !== ROAD_TYPE_RAMP
                         ? (resolved.hintedExitNumber || null)
@@ -1708,12 +1787,14 @@
                         targetSegmentId: resolved.targetSegmentId,
                         targetSegmentFwd: resolved.targetSegmentFwd,
                         targetSegment: resolved.targetSegment,
+                        targetSegments: resolved.targetSegments || (resolved.targetSegment ? [resolved.targetSegment] : []),
                         viaSegmentIds: resolved.viaSegmentIds,
                         viaSegments: resolved.viaSegments,
                         viaType: resolved.viaType,
                         availableShields: Array.isArray(resolved.availableShields) && resolved.availableShields.length > 0
                             ? resolved.availableShields
                             : [resolved.shield],
+                        shieldTargets,
                         hintedExitNumber: hintedExitNumber || null,
                         farTurnKind,
                         isFarTurn,
@@ -2652,23 +2733,28 @@
             });
         }
 
-        const targetGeom = (candidate.targetSegment || candidate.toSegment)?.geometry;
-        if (targetGeom?.type === 'LineString') {
-            features.push(
-                {
-                    id: 'tga-target-outline',
-                    type: 'Feature',
-                    geometry: targetGeom,
-                    properties: { role: 'outline' },
-                },
-                {
-                    id: 'tga-target-line',
-                    type: 'Feature',
-                    geometry: targetGeom,
-                    properties: { role: 'target' },
-                }
-            );
-        }
+        const targetSegments = Array.isArray(candidate.targetSegments) && candidate.targetSegments.length > 0
+            ? candidate.targetSegments
+            : [candidate.targetSegment || candidate.toSegment].filter(Boolean);
+        targetSegments.forEach((targetSeg, idx) => {
+            const targetGeom = targetSeg?.geometry;
+            if (targetGeom?.type === 'LineString') {
+                features.push(
+                    {
+                        id: `tga-target-outline-${idx}`,
+                        type: 'Feature',
+                        geometry: targetGeom,
+                        properties: { role: 'outline' },
+                    },
+                    {
+                        id: `tga-target-line-${idx}`,
+                        type: 'Feature',
+                        geometry: targetGeom,
+                        properties: { role: 'target' },
+                    }
+                );
+            }
+        });
 
         const highlightFromSeg = candidate.highlightFromSegment || candidate.fromSegment;
         const highlightTurnObj = candidate.highlightTurn || candidate.turn;
@@ -3116,15 +3202,57 @@
             });
         };
 
+        const getShieldTarget = (shield) => (
+            Array.isArray(candidate.shieldTargets)
+                ? candidate.shieldTargets.find(
+                    (entry) => entry.shield.id === shield?.id && entry.shield.signText === shield?.signText
+                ) || null
+                : null
+        );
+
+        const getHighlightCandidateForShield = (shield) => {
+            const match = getShieldTarget(shield);
+            if (!match) {
+                return candidate;
+            }
+            return {
+                ...candidate,
+                targetSegment: match.targetSegment,
+                targetSegments: match.targetSegments,
+                viaSegments: match.viaSegments,
+            };
+        };
+
+        const getSuggestionForShield = (shield) => (
+            Array.isArray(candidate.shieldTargets)
+                ? (getShieldTarget(shield)?.suggestion ?? null)
+                : suggestion
+        );
+
         const highlightSelectedTarget = () => {
             if (selectedTargetMode === 'actual' && hasActualTurn) {
                 highlightActualTurn();
             } else {
-                highlightTurn(candidate);
+                const targetCandidate = getHighlightCandidateForShield(selectedShield);
+                if (activeCandidate?.candidateKey === candidate.candidateKey) {
+                    activeCandidate = targetCandidate;
+                }
+                highlightTurn(targetCandidate);
             }
         };
 
-        if (suggestion) {
+        const sugContainer = document.createElement('div');
+        sugContainer.hidden = true;
+        editor.appendChild(sugContainer);
+
+        const renderSuggestionBox = (activeSug) => {
+            sugContainer.replaceChildren();
+            if (!activeSug) {
+                sugContainer.hidden = true;
+                return;
+            }
+            sugContainer.hidden = false;
+
             const sugBox = document.createElement('div');
             sugBox.className = 'tga-suggestion-box';
 
@@ -3133,8 +3261,8 @@
 
             const sugTitle = document.createElement('span');
             sugTitle.className = 'tga-suggestion-title';
-            sugTitle.textContent = suggestion.sourceStreetName
-                ? `Match from ${suggestion.sourceStreetName}`
+            sugTitle.textContent = activeSug.sourceStreetName
+                ? `Match from ${activeSug.sourceStreetName}`
                 : 'Match from another turn';
             sugHeader.appendChild(sugTitle);
 
@@ -3147,7 +3275,7 @@
                 try {
                     applyTurnAutofill(sdk, targetTurnId, {
                         shield: selectedShield,
-                        suggestedGuidance: suggestion.turnGuidance,
+                        suggestedGuidance: activeSug.turnGuidance,
                         allowOverwrite: true,
                     });
                     clearActiveCandidate();
@@ -3162,25 +3290,25 @@
             const sugDetails = document.createElement('div');
             sugDetails.className = 'tga-suggestion-details';
 
-            const visualText = formatGuidanceEntriesText(suggestion.turnGuidance.visualInstruction);
+            const visualText = formatGuidanceEntriesText(activeSug.turnGuidance.visualInstruction);
             if (visualText) {
                 const line = document.createElement('div');
                 line.textContent = `Visual: ${visualText}`;
                 sugDetails.appendChild(line);
             }
-            const towardsText = formatGuidanceEntriesText(suggestion.turnGuidance.towards);
+            const towardsText = formatGuidanceEntriesText(activeSug.turnGuidance.towards);
             if (towardsText) {
                 const line = document.createElement('div');
                 line.textContent = `Towards: ${towardsText}`;
                 sugDetails.appendChild(line);
             }
-            if (suggestion.turnGuidance.tts) {
+            if (activeSug.turnGuidance.tts) {
                 const line = document.createElement('div');
-                line.textContent = `TTS: ${suggestion.turnGuidance.tts}`;
+                line.textContent = `TTS: ${activeSug.turnGuidance.tts}`;
                 sugDetails.appendChild(line);
             }
-            if (suggestion.turnGuidance.exitSigns?.length) {
-                const exits = suggestion.turnGuidance.exitSigns
+            if (activeSug.turnGuidance.exitSigns?.length) {
+                const exits = activeSug.turnGuidance.exitSigns
                     .map((s) => s.description)
                     .filter(Boolean)
                     .join(', ');
@@ -3192,37 +3320,44 @@
             }
 
             sugBox.appendChild(sugDetails);
-            editor.appendChild(sugBox);
-        }
+            sugContainer.appendChild(sugBox);
+        };
+
+        const initialSuggestion = getSuggestionForShield(selectedShield);
+        renderSuggestionBox(initialSuggestion);
 
         const initialDest = existingFields
             ? existingFields.destination
-            : (suggestion?.fields?.destination || selectedShield.direction || '');
+            : (initialSuggestion?.fields?.destination || selectedShield.direction || '');
         const initialTowards = existingFields
             ? existingFields.towards
-            : (suggestion?.fields?.towards || '');
+            : (initialSuggestion?.fields?.towards || '');
         const existingExit = existingGuidance?.exitSigns?.[0] || candidate.turn?.turnGuidance?.exitSigns?.[0];
         const initialExitSign = existingFields
             ? existingFields.exitSign
             : (
                 existingExit?.description?.trim() ||
                 candidate.hintedExitNumber ||
-                suggestion?.fields?.exitSign ||
+                initialSuggestion?.fields?.exitSign ||
                 ''
             );
-        const initialExitSignId = (
+        let activeExitSignId = (
             existingFields?.exitSignId ??
-            suggestion?.fields?.exitSignId ??
+            initialSuggestion?.fields?.exitSignId ??
             existingExit?.id ??
             findDefaultExitSignId(sdk, candidate.fromSegment?.id)
         );
         const initialDefaultTts = formatDefaultTts(selectedShield.signText, initialDest, initialExitSign);
         const initialTts = existingFields
             ? (existingFields.tts || initialDefaultTts)
-            : (suggestion?.fields?.tts || initialDefaultTts);
+            : (initialSuggestion?.fields?.tts || initialDefaultTts);
+        let destManuallyEdited = false;
+        let towardsManuallyEdited = false;
+        let exitManuallyEdited = false;
+        let ttsUserEdited = false;
         let ttsManuallyEdited = Boolean(
             (existingFields?.tts && existingFields.tts !== initialDefaultTts) ||
-            (!existingFields && suggestion?.fields?.tts && suggestion.fields.tts !== initialDefaultTts)
+            (!existingFields && initialSuggestion?.fields?.tts && initialSuggestion.fields.tts !== initialDefaultTts)
         );
 
         const form = document.createElement('div');
@@ -3290,6 +3425,7 @@
         exitInput.value = initialExitSign;
         exitInput.classList.toggle('has-value', initialExitSign.trim() !== '');
         exitInput.addEventListener('input', () => {
+            exitManuallyEdited = true;
             exitInput.classList.toggle('has-value', exitInput.value.trim() !== '');
             if (!ttsManuallyEdited) {
                 ttsField.input.value = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
@@ -3388,13 +3524,18 @@
         });
 
         destInput.addEventListener('input', () => {
+            destManuallyEdited = true;
             if (!ttsManuallyEdited) {
                 ttsField.input.value = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
             }
             updateOverflowState();
         });
-        towardsInput.addEventListener('input', updateOverflowState);
+        towardsInput.addEventListener('input', () => {
+            towardsManuallyEdited = true;
+            updateOverflowState();
+        });
         ttsField.input.addEventListener('input', () => {
+            ttsUserEdited = true;
             ttsManuallyEdited = true;
         });
 
@@ -3419,6 +3560,10 @@
                 });
                 optBtn.appendChild(optImg);
 
+                optBtn.addEventListener('mouseenter', () => {
+                    highlightTurn(getHighlightCandidateForShield(shieldOpt));
+                });
+
                 optBtn.addEventListener('click', () => {
                     selectedShield = shieldOpt;
                     bannerShield.src = getShieldImageUrl(sdk, selectedShield);
@@ -3427,18 +3572,54 @@
                         visualRow.prepend(bannerShield);
                     }
                     ttsField.input.placeholder = `${selectedShield.signText} > `;
-                    if (!ttsManuallyEdited) {
+
+                    const nextSuggestion = getSuggestionForShield(selectedShield);
+                    renderSuggestionBox(nextSuggestion);
+
+                    if (!existingFields) {
+                        if (!destManuallyEdited) {
+                            destInput.value = nextSuggestion?.fields?.destination || selectedShield.direction || '';
+                        }
+                        if (!towardsManuallyEdited) {
+                            towardsInput.value = nextSuggestion?.fields?.towards || '';
+                        }
+                        if (!exitManuallyEdited) {
+                            const nextExit = (
+                                existingExit?.description?.trim() ||
+                                candidate.hintedExitNumber ||
+                                nextSuggestion?.fields?.exitSign ||
+                                ''
+                            );
+                            exitInput.value = nextExit;
+                            exitInput.classList.toggle('has-value', nextExit.trim() !== '');
+                            activeExitSignId = (
+                                nextSuggestion?.fields?.exitSignId ??
+                                existingExit?.id ??
+                                findDefaultExitSignId(sdk, candidate.fromSegment?.id)
+                            );
+                        }
+                        const nextDefaultTts = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
+                        if (!ttsUserEdited) {
+                            ttsField.input.value = nextSuggestion?.fields?.tts || nextDefaultTts;
+                            ttsManuallyEdited = Boolean(
+                                nextSuggestion?.fields?.tts && nextSuggestion.fields.tts !== nextDefaultTts
+                            );
+                        }
+                    } else if (!ttsManuallyEdited) {
                         ttsField.input.value = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
                     }
+
                     for (const b of shieldButtons) {
                         b.classList.toggle('is-selected', b === optBtn);
                     }
+                    highlightSelectedTarget();
                     updateOverflowState();
                 });
 
                 shieldButtons.push(optBtn);
                 shieldPicker.appendChild(optBtn);
             }
+            shieldPicker.addEventListener('mouseleave', highlightSelectedTarget);
         }
 
         if (SYMBOLS.length > 0) {
@@ -3555,7 +3736,7 @@
                     destination: destInput.value,
                     towards: towardsInput.value,
                     exitSign: exitInput.value,
-                    exitSignId: initialExitSignId,
+                    exitSignId: activeExitSignId,
                     tts: ttsField.input.value,
                     allowOverwrite: true,
                 });
