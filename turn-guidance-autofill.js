@@ -219,6 +219,19 @@
     // Road, Street, Shield & Permission Helpers
     // =========================================================================
 
+    function mergeUniqueBy(items, getKey) {
+        const merged = [];
+        const seen = new Set();
+        for (const item of items) {
+            const key = item ? getKey(item) : null;
+            if (key != null && !seen.has(key)) {
+                seen.add(key);
+                merged.push(item);
+            }
+        }
+        return merged;
+    }
+
     function isClassifiedRoadText(text) {
         return typeof text === 'string' && CLASSIFIED_ROAD_REGEX.test(text);
     }
@@ -757,19 +770,6 @@
             ),
             ...extra,
         };
-    }
-
-    function mergeUniqueBy(items, getKey) {
-        const merged = [];
-        const seen = new Set();
-        for (const item of items) {
-            const key = item ? getKey(item) : null;
-            if (key != null && !seen.has(key)) {
-                seen.add(key);
-                merged.push(item);
-            }
-        }
-        return merged;
     }
 
     function rankRampShieldEntries(entries) {
