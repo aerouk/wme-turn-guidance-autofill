@@ -4532,7 +4532,24 @@ test('single highway off-ramp reaching a roundabout and direct branches to the s
             't-slip-to-a58-e': { id: 't-slip-to-a58-e', fromSegmentId: 4, toSegmentId: 7, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
             't-slip-to-m66-n': { id: 't-slip-to-m66-n', fromSegmentId: 4, toSegmentId: 8, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
             't-slip-to-m66-s': { id: 't-slip-to-m66-s', fromSegmentId: 4, toSegmentId: 9, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
-            't-rb-to-a58-w': { id: 't-rb-to-a58-w', fromSegmentId: 5, toSegmentId: 6, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-rb-to-a58-w': {
+                id: 't-rb-to-a58-w',
+                fromSegmentId: 5,
+                toSegmentId: 6,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                instructionOpCode: null,
+                hasVisualInstruction: true,
+                hasCustomTTS: true,
+                turnGuidance: {
+                    exitSigns: [],
+                    towards: ['Bury'],
+                    visualInstruction: [{ id: 1085, signText: 'A58', direction: 'Bolton' }],
+                    tts: 'A58 > Bolton',
+                },
+            },
             't-rb-to-a58-e': { id: 't-rb-to-a58-e', fromSegmentId: 5, toSegmentId: 7, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
             't-rb-to-m66-n': { id: 't-rb-to-m66-n', fromSegmentId: 5, toSegmentId: 8, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
         },
@@ -4545,10 +4562,30 @@ test('single highway off-ramp reaching a roundabout and direct branches to the s
     assert.deepEqual(candidates[0].availableShields.map((s) => s.signText), ['A58']);
     assert.equal(candidates[0].hintedExitNumber, '2');
 
-    const applied = applyTurnAutofill(sdk, 't-m66-exit', { destination: 'Bury', exitSign: '2' });
+    // Matching the roundabout's A58 > Bolton / Towards Bury TIO keeps Bolton & Bury
+    // while prioritizing this motorway junction's exit sign ("2") and "J2 to A58" TTS.
+    assert.ok(candidates[0].suggestion);
+    assert.deepEqual(candidates[0].suggestion.fields, {
+        destination: 'Bolton',
+        towards: 'Bury',
+        tts: 'J2 to A58',
+        exitSign: '2',
+        exitSignId: 2050,
+    });
+    assert.deepEqual(candidates[0].suggestion.turnGuidance.exitSigns, [{ id: 2050, description: '2' }]);
+    assert.equal(candidates[0].suggestion.turnGuidance.tts, 'J2 to A58');
+
+    const applied = applyTurnAutofill(sdk, 't-m66-exit', {
+        suggestedGuidance: candidates[0].suggestion.turnGuidance,
+    });
     assert.equal(applied.updated, true);
     assert.equal(updateCalls.length, 1);
-    assert.equal(updateCalls[0].turnGuidance.tts, 'J2 to A58');
+    assert.deepEqual(updateCalls[0].turnGuidance, {
+        exitSigns: [{ id: 2050, description: '2' }],
+        towards: ['Bury'],
+        visualInstruction: [{ id: 1085, signText: 'A58', direction: 'Bolton' }],
+        tts: 'J2 to A58',
+    });
 });
 
 test('single highway off-ramp reaching multiple distinct crossing shields merges them into one card for the shield picker', () => {

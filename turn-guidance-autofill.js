@@ -711,17 +711,26 @@
         let hintedExitNumber = null;
 
         for (const seg of viaSegments || []) {
-            const name = getSegmentPrimaryStreetName(wmeSdk, seg.id);
-            if (!name) {
+            if (!seg || seg.primaryStreetId == null) {
                 continue;
             }
+            const street = wmeSdk.DataModel.Streets.getById({ streetId: seg.primaryStreetId });
+            if (!street) {
+                continue;
+            }
+            const name = street.name?.trim() || '';
             if (!hintedExitNumber) {
-                const exitMatch = RAMP_EXIT_NUMBER_REGEX.exec(name);
-                if (exitMatch) {
-                    hintedExitNumber = exitMatch[1].toUpperCase();
+                const signText = typeof street.signText === 'string' ? street.signText.trim() : '';
+                if (street.signType != null && /^\d{1,3}[A-Za-z]?$/.test(signText)) {
+                    hintedExitNumber = signText.toUpperCase();
+                } else if (name) {
+                    const exitMatch = RAMP_EXIT_NUMBER_REGEX.exec(name);
+                    if (exitMatch) {
+                        hintedExitNumber = exitMatch[1].toUpperCase();
+                    }
                 }
             }
-            if (!hintedRoadNumber) {
+            if (!hintedRoadNumber && name) {
                 const roadMatch = CLASSIFIED_ROAD_NUMBER_REGEX.exec(name);
                 if (roadMatch) {
                     hintedRoadNumber = roadMatch[1].replace(/\s+\(M\)$/, '(M)');
@@ -1572,6 +1581,21 @@
             targetTurn.turnGuidance,
             targetShield
         );
+
+        const existingExit = targetTurn?.turnGuidance?.exitSigns?.[0];
+        const targetExitNumber = existingExit?.description?.trim() || resolvedTarget?.hintedExitNumber || '';
+        if (targetExitNumber) {
+            const matchedExit = sanitized.exitSigns?.[0]?.description?.trim() || '';
+            if (matchedExit.toLowerCase() !== targetExitNumber.toLowerCase()) {
+                const exitId = existingExit?.id ?? findDefaultExitSignId(wmeSdk, targetTurn.fromSegmentId);
+                sanitized.exitSigns = [sanitizeExitSign({ id: exitId, description: targetExitNumber })];
+                const firstShield = sanitized.visualInstruction.find((item) => item && typeof item === 'object');
+                const signText = targetShield?.signText || firstShield?.signText || '';
+                if (signText) {
+                    sanitized.tts = formatDefaultTts(signText, firstShield?.direction || '', targetExitNumber);
+                }
+            }
+        }
 
         return {
             sourceTurnId: best.id,
@@ -3181,9 +3205,9 @@
         const initialExitSign = existingFields
             ? existingFields.exitSign
             : (
-                suggestion?.fields?.exitSign ||
                 existingExit?.description?.trim() ||
                 candidate.hintedExitNumber ||
+                suggestion?.fields?.exitSign ||
                 ''
             );
         const initialExitSignId = (
