@@ -4121,14 +4121,14 @@
             #tga-panel .tga-shield-picker {
                 display: flex;
                 align-items: center;
-                gap: 4px;
+                gap: 6px;
                 flex-wrap: wrap;
                 padding-top: 2px;
             }
             #tga-panel .tga-shield-option {
-                height: 24px;
+                height: 34px;
                 margin: 0;
-                padding: 2px 5px;
+                padding: 0 6px;
                 border: 1px solid var(--hairline, #d5d7db);
                 border-radius: 5px;
                 background: #ffffff;
@@ -4146,8 +4146,8 @@
                 background: #e8f4fd;
             }
             #tga-panel .tga-shield-option-img {
-                height: 16px;
-                max-width: 44px;
+                height: 32px;
+                max-width: 76px;
                 object-fit: contain;
                 display: block;
             }
@@ -4204,8 +4204,9 @@
             }
             #tga-panel .tga-shield-img {
                 flex: 0 0 auto;
-                height: 22px;
-                max-width: 56px;
+                height: 30px;
+                max-width: 70px;
+                margin: -3px 0;
                 object-fit: contain;
                 display: block;
             }
@@ -4213,24 +4214,24 @@
                 flex: 0 0 auto;
                 display: inline-flex;
                 align-items: flex-start;
-                height: 26px;
+                height: 30px;
                 padding-right: 2px;
             }
             #tga-panel .tga-shield-stack-img {
-                height: 17px;
-                max-width: 40px;
+                height: 24px;
+                max-width: 56px;
+                margin: -2px 0;
                 object-fit: contain;
                 display: block;
-                border-radius: 2px;
-                box-shadow: 0 0 0 1.5px var(--background_default, #ffffff);
+                filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.95));
             }
             #tga-panel .tga-shield-stack-img:nth-child(2) {
-                margin-left: -14px;
-                margin-top: 6px;
+                margin-left: -16px;
+                margin-top: 5px;
             }
             #tga-panel .tga-shield-stack-img:nth-child(3) {
-                margin-left: -14px;
-                margin-top: 11px;
+                margin-left: -16px;
+                margin-top: 10px;
             }
             #tga-panel .tga-card-exit-sign {
                 position: absolute;
@@ -4547,8 +4548,9 @@
             }
             #tga-panel .tga-banner-shield {
                 flex: 0 0 auto;
-                height: 18px;
-                max-width: 48px;
+                height: 30px;
+                max-width: 68px;
+                margin: -4px 0;
                 object-fit: contain;
                 display: block;
             }
