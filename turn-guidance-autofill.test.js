@@ -4560,6 +4560,7 @@ test('single highway off-ramp reaching a roundabout and direct branches to the s
     assert.equal(candidates[0].turn.id, 't-m66-exit');
     assert.equal(candidates[0].shield.signText, 'A58');
     assert.deepEqual(candidates[0].availableShields.map((s) => s.signText), ['A58']);
+    assert.deepEqual(candidates[0].targets.map((t) => t.segment.id).sort((a, b) => a - b), [6, 7]);
     assert.equal(candidates[0].hintedExitNumber, '2');
 
     // Matching the roundabout's A58 > Bolton / Towards Bury TIO keeps Bolton & Bury
@@ -4639,10 +4640,19 @@ test('single highway off-ramp reaching multiple distinct crossing shields merges
                 isDrivable: true,
                 geometry: { type: 'LineString', coordinates: [[-2.2708, 53.592], [-2.27, 53.593]] },
             },
+            // Another turn into A58 (4) and another turn into B6222 (5) with distinct TIOs
+            7: {
+                id: 7,
+                primaryStreetId: 11,
+                roadType: 2,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.2708, 53.591], [-2.2708, 53.592]] },
+            },
         },
         streets: {
             10: { id: 10, name: 'M66 (N)', signType: 1084, signText: 'M66', direction: null },
-            11: { id: 11, name: 'Exit Slip', signType: null, signText: null, direction: null },
+            11: { id: 11, name: 'J3 to A58', signType: null, signText: null, direction: null },
             12: { id: 12, name: 'A58 - Rochdale Rd', signType: 1085, signText: 'A58', direction: null },
             13: { id: 13, name: 'B6222 - Bury Rd', signType: 1086, signText: 'B6222', direction: null },
             14: { id: 14, name: 'M66 (S)', signType: 1084, signText: 'M66', direction: null },
@@ -4653,6 +4663,42 @@ test('single highway off-ramp reaching multiple distinct crossing shields merges
             't-ramp-to-a58': { id: 't-ramp-to-a58', fromSegmentId: 3, toSegmentId: 4, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
             't-ramp-to-b6222': { id: 't-ramp-to-b6222', fromSegmentId: 3, toSegmentId: 5, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
             't-ramp-to-m66': { id: 't-ramp-to-m66', fromSegmentId: 3, toSegmentId: 6, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-other-to-a58': {
+                id: 't-other-to-a58',
+                fromSegmentId: 7,
+                toSegmentId: 4,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                instructionOpCode: null,
+                hasVisualInstruction: true,
+                hasCustomTTS: true,
+                turnGuidance: {
+                    exitSigns: [],
+                    towards: ['Bury'],
+                    visualInstruction: [{ id: 1085, signText: 'A58', direction: 'Bolton' }],
+                    tts: 'A58 > Bolton',
+                },
+            },
+            't-other-to-b6222': {
+                id: 't-other-to-b6222',
+                fromSegmentId: 7,
+                toSegmentId: 5,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                instructionOpCode: null,
+                hasVisualInstruction: true,
+                hasCustomTTS: true,
+                turnGuidance: {
+                    exitSigns: [],
+                    towards: ['Rochdale'],
+                    visualInstruction: [{ id: 1086, signText: 'B6222', direction: 'Heywood' }],
+                    tts: 'B6222 > Heywood',
+                },
+            },
         },
     });
 
@@ -4661,6 +4707,31 @@ test('single highway off-ramp reaching multiple distinct crossing shields merges
     assert.equal(candidates[0].turn.id, 't-exit');
     assert.equal(candidates[0].shield.signText, 'A58');
     assert.deepEqual(candidates[0].availableShields.map((s) => s.signText), ['A58', 'B6222']);
+    assert.deepEqual(
+        candidates[0].shieldTargets.map((entry) => ({
+            signText: entry.shield.signText,
+            targetIds: entry.targets.map((t) => t.segment.id),
+            suggestionDest: entry.suggestion?.fields?.destination ?? null,
+            suggestionTowards: entry.suggestion?.fields?.towards ?? null,
+            suggestionTts: entry.suggestion?.fields?.tts ?? null,
+        })),
+        [
+            {
+                signText: 'A58',
+                targetIds: [4],
+                suggestionDest: 'Bolton',
+                suggestionTowards: 'Bury',
+                suggestionTts: 'J3 to A58',
+            },
+            {
+                signText: 'B6222',
+                targetIds: [5],
+                suggestionDest: 'Heywood',
+                suggestionTowards: 'Rochdale',
+                suggestionTts: 'J3 to B6222',
+            },
+        ]
+    );
 
     // Without an explicit shield, autofill flags ambiguity rather than guessing
     assert.deepEqual(applyTurnAutofill(sdk, 't-exit'), {
