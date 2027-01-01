@@ -4429,3 +4429,254 @@ test('two-way TOTSO left turn via unnamed slip lane onto the same road turning ~
         );
     }
 });
+
+test('single highway off-ramp reaching a roundabout and direct branches to the same/crossing roads produces one deduplicated card and filters same-road shields', () => {
+    const { sdk, updateCalls } = createMockSdk({
+        countryId: 235,
+        signs: [
+            { id: 2050, countryId: 235, type: 'EXIT_SIGN', description: 'UK Exit', minTextLength: 1, maxTextLength: 5 },
+        ],
+        segments: {
+            // M66 (N) approaching J2
+            1: {
+                id: 1,
+                primaryStreetId: 10,
+                roadType: 3,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.27, 53.59], [-2.27, 53.591]] },
+            },
+            // M66 (N) continuing straight
+            2: {
+                id: 2,
+                primaryStreetId: 10,
+                roadType: 3,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.27, 53.591], [-2.27, 53.592]] },
+            },
+            // Off-ramp "J2 to A58" diverging ~25deg left
+            3: {
+                id: 3,
+                primaryStreetId: 11,
+                roadType: 4,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.27, 53.591], [-2.2708, 53.592]] },
+            },
+            // Branching ramp segment reaching direct exits
+            4: {
+                id: 4,
+                primaryStreetId: 11,
+                roadType: 4,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.2708, 53.592], [-2.2712, 53.5928]] },
+            },
+            // Roundabout ring segment (junctionId 202)
+            5: {
+                id: 5,
+                primaryStreetId: null,
+                roadType: 6,
+                junctionId: 202,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.2708, 53.592], [-2.2705, 53.5928]] },
+            },
+            // A58 - Rochdale Rd (reachable from BOTH roundabout AND direct ramp branch)
+            6: {
+                id: 6,
+                primaryStreetId: 12,
+                roadType: 6,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.2712, 53.5928], [-2.273, 53.593]] },
+            },
+            // A58 - Bury New Rd (same A58 shield, opposite direction)
+            7: {
+                id: 7,
+                primaryStreetId: 13,
+                roadType: 6,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.2705, 53.5928], [-2.269, 53.593]] },
+            },
+            // M66 > Burnley (same road as M66 (N))
+            8: {
+                id: 8,
+                primaryStreetId: 14,
+                roadType: 4,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.2705, 53.5928], [-2.27, 53.594]] },
+            },
+            // M66 > Manchester (same road as M66 (N))
+            9: {
+                id: 9,
+                primaryStreetId: 15,
+                roadType: 4,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.2705, 53.5928], [-2.2698, 53.591]] },
+            },
+        },
+        streets: {
+            10: { id: 10, name: 'M66 (N)', signType: 1084, signText: 'M66', direction: null },
+            11: { id: 11, name: 'J2 to A58', signType: null, signText: null, direction: null },
+            12: { id: 12, name: 'A58 - Rochdale Rd', signType: 1085, signText: 'A58', direction: null },
+            13: { id: 13, name: 'A58 - Bury New Rd', signType: 1085, signText: 'A58', direction: null },
+            14: { id: 14, name: 'M66 > Burnley', signType: 1084, signText: 'M66', direction: null },
+            15: { id: 15, name: 'M66 > Manchester', signType: 1084, signText: 'M66', direction: null },
+        },
+        turns: {
+            't-straight': { id: 't-straight', fromSegmentId: 1, toSegmentId: 2, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-m66-exit': { id: 't-m66-exit', fromSegmentId: 1, toSegmentId: 3, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-ramp-to-rb': { id: 't-ramp-to-rb', fromSegmentId: 3, toSegmentId: 5, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-ramp-to-slip': { id: 't-ramp-to-slip', fromSegmentId: 3, toSegmentId: 4, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-slip-to-a58-w': { id: 't-slip-to-a58-w', fromSegmentId: 4, toSegmentId: 6, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-slip-to-a58-e': { id: 't-slip-to-a58-e', fromSegmentId: 4, toSegmentId: 7, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-slip-to-m66-n': { id: 't-slip-to-m66-n', fromSegmentId: 4, toSegmentId: 8, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-slip-to-m66-s': { id: 't-slip-to-m66-s', fromSegmentId: 4, toSegmentId: 9, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-rb-to-a58-w': {
+                id: 't-rb-to-a58-w',
+                fromSegmentId: 5,
+                toSegmentId: 6,
+                fromSegmentFwd: true,
+                toSegmentFwd: true,
+                isAllowed: true,
+                isUTurn: false,
+                instructionOpCode: null,
+                hasVisualInstruction: true,
+                hasCustomTTS: true,
+                turnGuidance: {
+                    exitSigns: [],
+                    towards: ['Bury'],
+                    visualInstruction: [{ id: 1085, signText: 'A58', direction: 'Bolton' }],
+                    tts: 'A58 > Bolton',
+                },
+            },
+            't-rb-to-a58-e': { id: 't-rb-to-a58-e', fromSegmentId: 5, toSegmentId: 7, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-rb-to-m66-n': { id: 't-rb-to-m66-n', fromSegmentId: 5, toSegmentId: 8, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+        },
+    });
+
+    const candidates = getOutgoingTurnCandidates(sdk, [1]);
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].turn.id, 't-m66-exit');
+    assert.equal(candidates[0].shield.signText, 'A58');
+    assert.deepEqual(candidates[0].availableShields.map((s) => s.signText), ['A58']);
+    assert.equal(candidates[0].hintedExitNumber, '2');
+
+    // Matching the roundabout's A58 > Bolton / Towards Bury TIO keeps Bolton & Bury
+    // while prioritizing this motorway junction's exit sign ("2") and "J2 to A58" TTS.
+    assert.ok(candidates[0].suggestion);
+    assert.deepEqual(candidates[0].suggestion.fields, {
+        destination: 'Bolton',
+        towards: 'Bury',
+        tts: 'J2 to A58',
+        exitSign: '2',
+        exitSignId: 2050,
+    });
+    assert.deepEqual(candidates[0].suggestion.turnGuidance.exitSigns, [{ id: 2050, description: '2' }]);
+    assert.equal(candidates[0].suggestion.turnGuidance.tts, 'J2 to A58');
+
+    const applied = applyTurnAutofill(sdk, 't-m66-exit', {
+        suggestedGuidance: candidates[0].suggestion.turnGuidance,
+    });
+    assert.equal(applied.updated, true);
+    assert.equal(updateCalls.length, 1);
+    assert.deepEqual(updateCalls[0].turnGuidance, {
+        exitSigns: [{ id: 2050, description: '2' }],
+        towards: ['Bury'],
+        visualInstruction: [{ id: 1085, signText: 'A58', direction: 'Bolton' }],
+        tts: 'J2 to A58',
+    });
+});
+
+test('single highway off-ramp reaching multiple distinct crossing shields merges them into one card for the shield picker', () => {
+    const { sdk, updateCalls } = createMockSdk({
+        segments: {
+            // M66 (N) approaching exit
+            1: {
+                id: 1,
+                primaryStreetId: 10,
+                roadType: 3,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.27, 53.59], [-2.27, 53.591]] },
+            },
+            // M66 (N) continuing straight
+            2: {
+                id: 2,
+                primaryStreetId: 10,
+                roadType: 3,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.27, 53.591], [-2.27, 53.592]] },
+            },
+            // Off-ramp splitting to two distinct crossing roads (A58 and B6222) plus same-road M66
+            3: {
+                id: 3,
+                primaryStreetId: 11,
+                roadType: 4,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.27, 53.591], [-2.2708, 53.592]] },
+            },
+            4: {
+                id: 4,
+                primaryStreetId: 12,
+                roadType: 6,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.2708, 53.592], [-2.272, 53.592]] },
+            },
+            5: {
+                id: 5,
+                primaryStreetId: 13,
+                roadType: 2,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.2708, 53.592], [-2.2708, 53.593]] },
+            },
+            6: {
+                id: 6,
+                primaryStreetId: 14,
+                roadType: 3,
+                junctionId: null,
+                isDrivable: true,
+                geometry: { type: 'LineString', coordinates: [[-2.2708, 53.592], [-2.27, 53.593]] },
+            },
+        },
+        streets: {
+            10: { id: 10, name: 'M66 (N)', signType: 1084, signText: 'M66', direction: null },
+            11: { id: 11, name: 'Exit Slip', signType: null, signText: null, direction: null },
+            12: { id: 12, name: 'A58 - Rochdale Rd', signType: 1085, signText: 'A58', direction: null },
+            13: { id: 13, name: 'B6222 - Bury Rd', signType: 1086, signText: 'B6222', direction: null },
+            14: { id: 14, name: 'M66 (S)', signType: 1084, signText: 'M66', direction: null },
+        },
+        turns: {
+            't-straight': { id: 't-straight', fromSegmentId: 1, toSegmentId: 2, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-exit': { id: 't-exit', fromSegmentId: 1, toSegmentId: 3, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-ramp-to-a58': { id: 't-ramp-to-a58', fromSegmentId: 3, toSegmentId: 4, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-ramp-to-b6222': { id: 't-ramp-to-b6222', fromSegmentId: 3, toSegmentId: 5, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+            't-ramp-to-m66': { id: 't-ramp-to-m66', fromSegmentId: 3, toSegmentId: 6, fromSegmentFwd: true, toSegmentFwd: true, isAllowed: true, isUTurn: false, instructionOpCode: null, hasVisualInstruction: false, hasCustomTTS: false, turnGuidance: null },
+        },
+    });
+
+    const candidates = getOutgoingTurnCandidates(sdk, [1]);
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].turn.id, 't-exit');
+    assert.equal(candidates[0].shield.signText, 'A58');
+    assert.deepEqual(candidates[0].availableShields.map((s) => s.signText), ['A58', 'B6222']);
+
+    // Without an explicit shield, autofill flags ambiguity rather than guessing
+    assert.deepEqual(applyTurnAutofill(sdk, 't-exit'), {
+        updated: false,
+        reason: 'ambiguous-shield',
+    });
+    assert.equal(updateCalls.length, 0);
+
+    // Picking B6222 from availableShields applies cleanly to the single exit turn
+    const res = applyTurnAutofill(sdk, 't-exit', {
+        shield: candidates[0].availableShields[1],
+        destination: 'Heywood',
+    });
+    assert.equal(res.updated, true);
+    assert.equal(updateCalls.length, 1);
+    assert.deepEqual(updateCalls[0].turnGuidance.visualInstruction, [
+        { id: 1086, signText: 'B6222', direction: 'Heywood' },
+    ]);
+});

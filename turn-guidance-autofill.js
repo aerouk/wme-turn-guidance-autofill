@@ -711,17 +711,26 @@
         let hintedExitNumber = null;
 
         for (const seg of viaSegments || []) {
-            const name = getSegmentPrimaryStreetName(wmeSdk, seg.id);
-            if (!name) {
+            if (!seg || seg.primaryStreetId == null) {
                 continue;
             }
+            const street = wmeSdk.DataModel.Streets.getById({ streetId: seg.primaryStreetId });
+            if (!street) {
+                continue;
+            }
+            const name = street.name?.trim() || '';
             if (!hintedExitNumber) {
-                const exitMatch = RAMP_EXIT_NUMBER_REGEX.exec(name);
-                if (exitMatch) {
-                    hintedExitNumber = exitMatch[1].toUpperCase();
+                const signText = typeof street.signText === 'string' ? street.signText.trim() : '';
+                if (street.signType != null && /^\d{1,3}[A-Za-z]?$/.test(signText)) {
+                    hintedExitNumber = signText.toUpperCase();
+                } else if (name) {
+                    const exitMatch = RAMP_EXIT_NUMBER_REGEX.exec(name);
+                    if (exitMatch) {
+                        hintedExitNumber = exitMatch[1].toUpperCase();
+                    }
                 }
             }
-            if (!hintedRoadNumber) {
+            if (!hintedRoadNumber && name) {
                 const roadMatch = CLASSIFIED_ROAD_NUMBER_REGEX.exec(name);
                 if (roadMatch) {
                     hintedRoadNumber = roadMatch[1].replace(/\s+\(M\)$/, '(M)');
@@ -730,6 +739,53 @@
         }
 
         return { hintedRoadNumber, hintedExitNumber };
+    }
+
+    function makeRampShieldEntry(wmeSdk, fromSegment, fromShield, shield, segment, fwd, hintedRoadNumber, extra) {
+        return {
+            shield,
+            segment,
+            fwd: Boolean(fwd),
+            priority: getRoadTypePriority(segment.roadType),
+            isSameAsFrom: Boolean(
+                (fromShield && fromShield.signText === shield.signText) ||
+                (fromSegment && isSameRoad(wmeSdk, fromSegment, segment))
+            ),
+            matchesHint: Boolean(
+                hintedRoadNumber &&
+                shield.signText.toUpperCase() === hintedRoadNumber.toUpperCase()
+            ),
+            ...extra,
+        };
+    }
+
+    function rankRampShieldEntries(entries) {
+        const byShieldKey = new Map();
+        const entryScore = (e) => (
+            Number(e.matchesHint) * 100 +
+            e.priority * 10 +
+            Number(e.viaType === 'ramp')
+        );
+
+        for (const entry of entries) {
+            const key = `${entry.shield.id}:${entry.shield.signText}`;
+            const existing = byShieldKey.get(key);
+            if (!existing || entryScore(entry) > entryScore(existing)) {
+                byShieldKey.set(key, entry);
+            }
+        }
+
+        let ranked = Array.from(byShieldKey.values());
+        const nonSame = ranked.filter((e) => !e.isSameAsFrom);
+        if (nonSame.length > 0) {
+            ranked = nonSame;
+        }
+
+        return ranked.sort((a, b) => (
+            Number(b.matchesHint) - Number(a.matchesHint) ||
+            b.priority - a.priority ||
+            a.shield.signText.localeCompare(b.shield.signText, undefined, { numeric: true })
+        ));
     }
 
     function collectRoundaboutExitShields(wmeSdk, junctionId, fromSegment, hintedRoadNumber = null) {
@@ -755,7 +811,7 @@
         }
 
         const fromShield = fromSegment ? getPrimaryRoadShield(wmeSdk, fromSegment.id) : null;
-        const byShieldKey = new Map();
+        const entries = [];
 
         for (const ringSegId of ringSegmentIds) {
             let turns;
@@ -779,45 +835,13 @@
                     continue;
                 }
 
-                const key = `${shield.id}:${shield.signText}`;
-                const priority = getRoadTypePriority(exitSeg.roadType);
-                const isSameAsFrom = Boolean(
-                    (fromShield && fromShield.signText === shield.signText) ||
-                    (fromSegment && isSameRoad(wmeSdk, fromSegment, exitSeg))
-                );
-                const matchesHint = Boolean(
-                    hintedRoadNumber &&
-                    shield.signText.toUpperCase() === hintedRoadNumber.toUpperCase()
-                );
-
-                const existing = byShieldKey.get(key);
-                if (!existing || priority > existing.priority) {
-                    byShieldKey.set(key, {
-                        shield,
-                        segment: exitSeg,
-                        fwd: Boolean(t.toSegmentFwd),
-                        priority,
-                        isSameAsFrom,
-                        matchesHint,
-                    });
-                }
+                entries.push(makeRampShieldEntry(
+                    wmeSdk, fromSegment, fromShield, shield, exitSeg, t.toSegmentFwd, hintedRoadNumber
+                ));
             }
         }
 
-        let entries = Array.from(byShieldKey.values());
-        // Prefer crossing roads over the road we just exited (e.g. show A49 / A559 instead of M56).
-        const nonSameEntries = entries.filter((e) => !e.isSameAsFrom);
-        if (nonSameEntries.length > 0) {
-            entries = nonSameEntries;
-        }
-
-        entries.sort((a, b) => (
-            Number(b.matchesHint) - Number(a.matchesHint) ||
-            b.priority - a.priority ||
-            a.shield.signText.localeCompare(b.shield.signText, undefined, { numeric: true })
-        ));
-
-        return entries;
+        return rankRampShieldEntries(entries);
     }
 
     function inspectPathSteps(wmeSdk, fromSegment, turn) {
@@ -1020,6 +1044,9 @@
         }
 
         const resultsByTargetKey = new Map();
+        const rampEntries = [];
+        const fromShield = fromSegment ? getPrimaryRoadShield(wmeSdk, fromSegment.id) : null;
+        let rampHintedExitNumber = null;
         const visitedStates = new Set([`${turn.toSegmentId}:${turn.toSegmentFwd}`]);
         const firstHopAngle = computeTurnAngleDegrees(fromSegment, directSegment, turn);
         const firstHopAbsAngle = firstHopAngle != null ? Math.abs(firstHopAngle) : 0;
@@ -1076,32 +1103,14 @@
                 if (nextSegment.junctionId != null) {
                     if (state.viaRamp && nextSegment.junctionId !== fromSegment?.junctionId) {
                         const { hintedRoadNumber, hintedExitNumber } = extractRampHintInfo(wmeSdk, state.viaSegments);
-                        const rbEntries = collectRoundaboutExitShields(
-                            wmeSdk,
-                            nextSegment.junctionId,
-                            fromSegment,
-                            hintedRoadNumber
-                        );
-                        if (rbEntries.length > 0) {
-                            const primary = rbEntries[0];
-                            const targetKey = `rb:${nextSegment.junctionId}`;
-                            if (!resultsByTargetKey.has(targetKey)) {
-                                resultsByTargetKey.set(targetKey, {
-                                    shield: primary.shield,
-                                    availableShields: rbEntries.map((e) => e.shield),
-                                    hintedExitNumber: fromSegment?.roadType !== ROAD_TYPE_RAMP ? hintedExitNumber : null,
-                                    targetSegmentId: primary.segment.id,
-                                    targetSegmentFwd: primary.fwd,
-                                    targetSegment: primary.segment,
-                                    viaSegmentIds: [...state.viaSegmentIds],
-                                    viaSegments: [...state.viaSegments],
-                                    viaType: 'ramp-roundabout',
-                                    actualTurn: null,
-                                    actualFromSegment: null,
-                                    actualToSegment: null,
-                                    hopsAhead: state.viaSegmentIds.length,
-                                });
-                            }
+                        rampHintedExitNumber ||= hintedExitNumber;
+                        const via = {
+                            viaSegmentIds: [...state.viaSegmentIds],
+                            viaSegments: [...state.viaSegments],
+                            viaType: 'ramp-roundabout',
+                        };
+                        for (const entry of collectRoundaboutExitShields(wmeSdk, nextSegment.junctionId, fromSegment, hintedRoadNumber)) {
+                            rampEntries.push({ ...entry, ...via });
                         }
                     }
                     continue;
@@ -1124,8 +1133,17 @@
                 const nextShield = getPrimaryRoadShield(wmeSdk, nextTurn.toSegmentId);
 
                 if (nextShield) {
+                    if (state.viaRamp) {
+                        const { hintedRoadNumber, hintedExitNumber } = extractRampHintInfo(wmeSdk, state.viaSegments);
+                        rampHintedExitNumber ||= hintedExitNumber;
+                        rampEntries.push(makeRampShieldEntry(
+                            wmeSdk, fromSegment, fromShield, nextShield, nextSegment, nextTurn.toSegmentFwd, hintedRoadNumber,
+                            { viaSegmentIds: [...state.viaSegmentIds], viaSegments: [...state.viaSegments], viaType: 'ramp' }
+                        ));
+                        continue;
+                    }
+
                     const skipStraightThrough = (
-                        !state.viaRamp &&
                         nextAllStraight &&
                         !hasHardInstruction(turn) &&
                         !isRoundaboutExit(fromSegment, directSegment)
@@ -1135,7 +1153,6 @@
                         toSegmentFwd: nextTurn.toSegmentFwd,
                     });
                     const skipDualCarriagewayUTurn = (
-                        !state.viaRamp &&
                         !hasHardInstruction(turn) &&
                         !fromSegment?.isTwoWay &&
                         !nextSegment?.isTwoWay &&
@@ -1157,11 +1174,11 @@
                             targetSegment: nextSegment,
                             viaSegmentIds: [...state.viaSegmentIds],
                             viaSegments: [...state.viaSegments],
-                            viaType: state.viaRamp ? 'ramp' : 'unnamed',
-                            actualTurn: state.viaRamp ? null : chosenStep.turn,
-                            actualFromSegment: state.viaRamp ? null : chosenStep.fromSegment,
-                            actualToSegment: state.viaRamp ? null : chosenStep.toSegment,
-                            hopsAhead: state.viaRamp ? state.viaSegmentIds.length : chosenStep.hopsAhead,
+                            viaType: 'unnamed',
+                            actualTurn: chosenStep.turn,
+                            actualFromSegment: chosenStep.fromSegment,
+                            actualToSegment: chosenStep.toSegment,
+                            hopsAhead: chosenStep.hopsAhead,
                         });
                     }
                     continue;
@@ -1204,7 +1221,28 @@
             }
         }
 
-        return Array.from(resultsByTargetKey.values());
+        const results = Array.from(resultsByTargetKey.values());
+        const rankedRamp = rankRampShieldEntries(rampEntries);
+        if (rankedRamp.length > 0) {
+            const primary = rankedRamp[0];
+            results.push({
+                shield: primary.shield,
+                availableShields: rankedRamp.map((e) => e.shield),
+                hintedExitNumber: fromSegment?.roadType !== ROAD_TYPE_RAMP ? rampHintedExitNumber : null,
+                targetSegmentId: primary.segment.id,
+                targetSegmentFwd: primary.fwd,
+                targetSegment: primary.segment,
+                viaSegmentIds: primary.viaSegmentIds,
+                viaSegments: primary.viaSegments,
+                viaType: primary.viaType,
+                actualTurn: null,
+                actualFromSegment: null,
+                actualToSegment: null,
+                hopsAhead: primary.viaSegmentIds.length,
+            });
+        }
+
+        return results;
     }
 
     // =========================================================================
@@ -1544,6 +1582,21 @@
             targetShield
         );
 
+        const existingExit = targetTurn?.turnGuidance?.exitSigns?.[0];
+        const targetExitNumber = existingExit?.description?.trim() || resolvedTarget?.hintedExitNumber || '';
+        if (targetExitNumber) {
+            const matchedExit = sanitized.exitSigns?.[0]?.description?.trim() || '';
+            if (matchedExit.toLowerCase() !== targetExitNumber.toLowerCase()) {
+                const exitId = existingExit?.id ?? findDefaultExitSignId(wmeSdk, targetTurn.fromSegmentId);
+                sanitized.exitSigns = [sanitizeExitSign({ id: exitId, description: targetExitNumber })];
+                const firstShield = sanitized.visualInstruction.find((item) => item && typeof item === 'object');
+                const signText = targetShield?.signText || firstShield?.signText || '';
+                if (signText) {
+                    sanitized.tts = formatDefaultTts(signText, firstShield?.direction || '', targetExitNumber);
+                }
+            }
+        }
+
         return {
             sourceTurnId: best.id,
             sourceFromSegmentId: best.fromSegmentId,
@@ -1643,13 +1696,12 @@
                         ? null
                         : findSuggestedTurnGuidance(wmeSdk, turn, resolved.shield, resolved);
 
-                    const isTurningOntoRamp = fromSegment?.roadType !== ROAD_TYPE_RAMP;
-                    const { hintedExitNumber } = (isTurningOntoRamp && resolved.viaType === 'ramp')
-                        ? extractRampHintInfo(wmeSdk, resolved.viaSegments)
-                        : { hintedExitNumber: isTurningOntoRamp ? (resolved.hintedExitNumber || null) : null };
+                    const hintedExitNumber = fromSegment?.roadType !== ROAD_TYPE_RAMP
+                        ? (resolved.hintedExitNumber || null)
+                        : null;
 
                     candidates.push({
-                        candidateKey: `${turn.id}::${resolved.targetSegmentId}:${resolved.targetSegmentFwd}`,
+                        candidateKey: `${turn.id}::${resolved.viaType || 'direct'}::${resolved.targetSegmentId}:${resolved.targetSegmentFwd}`,
                         turn,
                         fromSegment,
                         toSegment,
@@ -1731,7 +1783,9 @@
         if (!shield) {
             const resolvedTargets = resolveShieldTargetsForTurn(wmeSdk, fromSegment, turn);
             const uniqueShields = new Map(
-                resolvedTargets.map((r) => [`${r.shield.id}:${r.shield.signText}`, r.shield])
+                resolvedTargets
+                    .flatMap((r) => (Array.isArray(r.availableShields) && r.availableShields.length > 0 ? r.availableShields : [r.shield]))
+                    .map((s) => [`${s.id}:${s.signText}`, s])
             );
             if (uniqueShields.size === 1) {
                 shield = uniqueShields.values().next().value;
@@ -3151,9 +3205,9 @@
         const initialExitSign = existingFields
             ? existingFields.exitSign
             : (
-                suggestion?.fields?.exitSign ||
                 existingExit?.description?.trim() ||
                 candidate.hintedExitNumber ||
+                suggestion?.fields?.exitSign ||
                 ''
             );
         const initialExitSignId = (
