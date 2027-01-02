@@ -77,8 +77,11 @@
     let observedEditPanel = null;
     let renderScheduled = false;
     let highlightDebounceTimer = null;
-    let activeCandidateKey = null;
+    const openCandidateKeys = new Set();
+    const openCandidateDrafts = new Map();
+    let focusedCandidateKey = null;
     let activeCandidate = null;
+    let pendingFocusCandidateKey = null;
     let farTurnsExpanded = false;
     let settings = loadSettings();
     let isLeftHandTraffic = null;
@@ -163,7 +166,7 @@
                 eventHandler: () => {
                     if (eventName === 'wme-selection-changed') {
                         farTurnsExpanded = false;
-                        clearActiveCandidate();
+                        clearOpenCandidates();
                     }
                     ensureEditPanelObserver();
                     scheduleRender();
@@ -2773,10 +2776,29 @@
         }
     }
 
-    function clearActiveCandidate() {
-        activeCandidateKey = null;
+    function clearOpenCandidates() {
+        openCandidateKeys.clear();
+        openCandidateDrafts.clear();
+        focusedCandidateKey = null;
         activeCandidate = null;
+        pendingFocusCandidateKey = null;
         clearHoverHighlight();
+    }
+
+    function closeCandidate(candidateKey) {
+        openCandidateKeys.delete(candidateKey);
+        openCandidateDrafts.delete(candidateKey);
+        if (pendingFocusCandidateKey === candidateKey) {
+            pendingFocusCandidateKey = null;
+        }
+        if (focusedCandidateKey === candidateKey) {
+            const remaining = Array.from(openCandidateKeys);
+            focusedCandidateKey = remaining.length > 0 ? remaining[remaining.length - 1] : null;
+            activeCandidate = null;
+            if (!focusedCandidateKey) {
+                clearHoverHighlight();
+            }
+        }
     }
 
     function restoreOrClearHighlight() {
@@ -3124,10 +3146,17 @@
         const primarySelectable = candidate.primaryCanEdit;
         const actualSelectable = hasActualTurn && candidate.actualCanEdit;
 
+        const savedDraft = openCandidateDrafts.get(candidate.candidateKey) || null;
+
         // Default to whichever turn already holds guidance when editing an existing turn;
         // otherwise default to the first actual turning point when selectable.
         let selectedTargetMode;
-        if (candidate.alreadyFilled) {
+        if (
+            (savedDraft?.selectedTargetMode === 'actual' && actualSelectable) ||
+            (savedDraft?.selectedTargetMode === 'primary' && primarySelectable)
+        ) {
+            selectedTargetMode = savedDraft.selectedTargetMode;
+        } else if (candidate.alreadyFilled) {
             if (hasActualTurn && candidate.actualAlreadyFilled && actualSelectable) {
                 selectedTargetMode = 'actual';
             } else if (candidate.primaryAlreadyFilled && primarySelectable) {
@@ -3149,7 +3178,10 @@
         const existingVisualShield = Array.isArray(existingGuidance?.visualInstruction)
             ? existingGuidance.visualInstruction.find((entry) => entry && typeof entry === 'object' && entry.signText)
             : null;
-        let selectedShield = (existingVisualShield && availableShields.find(
+        const draftShield = savedDraft?.selectedShield && availableShields.find(
+            (s) => s.id === savedDraft.selectedShield.id && s.signText === savedDraft.selectedShield.signText
+        );
+        let selectedShield = draftShield || (existingVisualShield && availableShields.find(
             (s) => s.signText.toLowerCase() === existingVisualShield.signText.trim().toLowerCase()
         )) || availableShields[0];
 
@@ -3195,10 +3227,13 @@
 
         const highlightSelectedTarget = () => {
             if (selectedTargetMode === 'actual' && hasActualTurn) {
+                if (focusedCandidateKey === candidate.candidateKey) {
+                    activeCandidate = candidate;
+                }
                 highlightActualTurn();
             } else {
                 const targetCandidate = getHighlightCandidateForShield(selectedShield);
-                if (activeCandidate?.candidateKey === candidate.candidateKey) {
+                if (focusedCandidateKey === candidate.candidateKey) {
                     activeCandidate = targetCandidate;
                 }
                 highlightTurn(targetCandidate);
@@ -3242,7 +3277,7 @@
                         suggestedGuidance: activeSug.turnGuidance,
                         allowOverwrite: true,
                     });
-                    clearActiveCandidate();
+                    closeCandidate(candidate.candidateKey);
                 } catch (err) {
                     console.error(`[${SCRIPT_NAME}] Failed to apply suggested turn ${targetTurnId}:`, err);
                 }
@@ -3290,7 +3325,9 @@
         const existingExit = existingGuidance?.exitSigns?.[0] || candidate.turn?.turnGuidance?.exitSigns?.[0];
         let activeExitSignId = null;
         let ttsCustom = false;
-        const edited = { dest: false, towards: false, exit: false, tts: false };
+        const edited = savedDraft?.edited
+            ? { ...savedDraft.edited }
+            : { dest: false, towards: false, exit: false, tts: false };
 
         const form = document.createElement('div');
         form.className = 'tga-form';
@@ -3360,6 +3397,7 @@
             if (!edited.tts && !ttsCustom) {
                 ttsField.input.value = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
             }
+            saveDraft();
         });
         topRow.appendChild(exitInput);
 
@@ -3433,6 +3471,20 @@
         ttsWrapper.appendChild(ttsInput);
         const ttsField = { wrapper: ttsWrapper, input: ttsInput };
 
+        const saveDraft = () => {
+            openCandidateDrafts.set(candidate.candidateKey, {
+                destination: destInput.value,
+                towards: towardsInput.value,
+                exitSign: exitInput.value,
+                exitSignId: activeExitSignId,
+                tts: ttsField.input.value,
+                ttsCustom,
+                edited: { ...edited },
+                selectedShield,
+                selectedTargetMode,
+            });
+        };
+
         const applyActiveShield = (isInitial = false) => {
             bannerShield.src = getShieldImageUrl(sdk, selectedShield);
             bannerShield.alt = selectedShield.signText;
@@ -3444,7 +3496,15 @@
             const activeSug = getSuggestionForShield(selectedShield);
             renderSuggestionBox(activeSug);
 
-            if (isInitial && existingFields) {
+            if (isInitial && savedDraft) {
+                destInput.value = savedDraft.destination;
+                towardsInput.value = savedDraft.towards;
+                exitInput.value = savedDraft.exitSign;
+                exitInput.classList.toggle('has-value', exitInput.value.trim() !== '');
+                activeExitSignId = savedDraft.exitSignId;
+                ttsField.input.value = savedDraft.tts;
+                ttsCustom = Boolean(savedDraft.ttsCustom);
+            } else if (isInitial && existingFields) {
                 destInput.value = existingFields.destination;
                 towardsInput.value = existingFields.towards;
                 exitInput.value = existingFields.exitSign;
@@ -3493,7 +3553,9 @@
                     shieldOpt.id === selectedShield.id && shieldOpt.signText === selectedShield.signText
                 );
             }
+            saveDraft();
             if (!isInitial) {
+                focusedCandidateKey = candidate.candidateKey;
                 highlightSelectedTarget();
                 updateOverflowState();
             }
@@ -3518,14 +3580,17 @@
             if (!edited.tts && !ttsCustom) {
                 ttsField.input.value = formatDefaultTts(selectedShield.signText, destInput.value, exitInput.value);
             }
+            saveDraft();
             updateOverflowState();
         });
         towardsInput.addEventListener('input', () => {
             edited.towards = true;
+            saveDraft();
             updateOverflowState();
         });
         ttsField.input.addEventListener('input', () => {
             edited.tts = true;
+            saveDraft();
         });
 
         if (shieldBar) {
@@ -3648,12 +3713,16 @@
             primaryBtn.addEventListener('click', () => {
                 if (!primarySelectable) return;
                 selectedTargetMode = 'primary';
+                focusedCandidateKey = candidate.candidateKey;
+                saveDraft();
                 syncTargetButtons();
                 highlightSelectedTarget();
             });
             actualBtn.addEventListener('click', () => {
                 if (!actualSelectable) return;
                 selectedTargetMode = 'actual';
+                focusedCandidateKey = candidate.candidateKey;
+                saveDraft();
                 syncTargetButtons();
                 highlightSelectedTarget();
             });
@@ -3680,7 +3749,7 @@
                     tts: ttsField.input.value,
                     allowOverwrite: true,
                 });
-                clearActiveCandidate();
+                closeCandidate(candidate.candidateKey);
             } catch (err) {
                 console.error(`[${SCRIPT_NAME}] Failed to update turn ${targetTurnId}:`, err);
             }
@@ -3695,7 +3764,7 @@
         cancelBtn.className = 'tga-btn tga-btn-secondary';
         cancelBtn.textContent = 'Cancel';
         cancelBtn.addEventListener('click', () => {
-            clearActiveCandidate();
+            closeCandidate(candidate.candidateKey);
             scheduleRender();
         });
 
@@ -3709,10 +3778,15 @@
         actions.appendChild(saveBtn);
         form.appendChild(actions);
 
+        editor.addEventListener('focusin', () => {
+            focusedCandidateKey = candidate.candidateKey;
+            highlightSelectedTarget();
+        });
+
         form.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
                 e.preventDefault();
-                clearActiveCandidate();
+                closeCandidate(candidate.candidateKey);
                 scheduleRender();
             } else if (e.key === 'Enter' && e.target?.tagName === 'INPUT') {
                 e.preventDefault();
@@ -3726,7 +3800,9 @@
             focusInput: destInput,
             afterMount: () => {
                 updateOverflowState();
-                highlightSelectedTarget();
+                if (focusedCandidateKey === candidate.candidateKey) {
+                    highlightSelectedTarget();
+                }
             },
         };
     }
@@ -3817,8 +3893,7 @@
         const selection = sdk?.Editing?.getSelection?.();
 
         if (!selection || selection.objectType !== 'segment' || !selection.ids?.length) {
-            activeCandidateKey = null;
-            activeCandidate = null;
+            clearOpenCandidates();
             existingPanel?.remove();
             return;
         }
@@ -3833,21 +3908,25 @@
         const missingShieldSuggestions = getMissingShieldSuggestions(sdk, segmentIds);
 
         if (candidates.length === 0 && missingShieldSuggestions.length === 0) {
-            activeCandidateKey = null;
-            activeCandidate = null;
+            clearOpenCandidates();
             existingPanel?.remove();
             return;
         }
 
-        const matchedActive = candidates.find(
-            (c) => c.candidateKey === activeCandidateKey && c.canEdit
+        const editableByKey = new Map(
+            candidates.filter((c) => c.canEdit).map((c) => [c.candidateKey, c])
         );
-        if (!matchedActive) {
-            activeCandidateKey = null;
-            activeCandidate = null;
-        } else {
-            activeCandidate = matchedActive;
+        for (const key of Array.from(openCandidateKeys)) {
+            if (!editableByKey.has(key)) {
+                openCandidateKeys.delete(key);
+                openCandidateDrafts.delete(key);
+            }
         }
+        if (!focusedCandidateKey || !editableByKey.has(focusedCandidateKey)) {
+            const remaining = Array.from(openCandidateKeys);
+            focusedCandidateKey = remaining.length > 0 ? remaining[remaining.length - 1] : null;
+        }
+        activeCandidate = focusedCandidateKey ? editableByKey.get(focusedCandidateKey) : null;
 
         const panel = document.createElement('div');
         panel.id = CONTAINER_ID;
@@ -3896,7 +3975,7 @@
         const farCandidates = candidates.filter((c) => c.isFarTurn);
 
         let inputToFocus = null;
-        let afterEditorMount = null;
+        const afterEditorMounts = [];
 
         const buildCandidateItem = (candidate) => {
             const item = document.createElement('div');
@@ -3907,7 +3986,7 @@
             btn.className = 'tga-turn-btn';
 
             const isDisabled = !candidate.canEdit;
-            const isOpen = candidate.candidateKey === activeCandidateKey;
+            const isOpen = openCandidateKeys.has(candidate.candidateKey);
             btn.disabled = isDisabled;
             if (candidate.alreadyFilled) {
                 btn.classList.add('is-filled');
@@ -4063,10 +4142,12 @@
                 if (isDisabled) {
                     return;
                 }
-                if (activeCandidateKey === candidate.candidateKey) {
-                    clearActiveCandidate();
+                if (openCandidateKeys.has(candidate.candidateKey)) {
+                    closeCandidate(candidate.candidateKey);
                 } else {
-                    activeCandidateKey = candidate.candidateKey;
+                    openCandidateKeys.add(candidate.candidateKey);
+                    focusedCandidateKey = candidate.candidateKey;
+                    pendingFocusCandidateKey = candidate.candidateKey;
                     activeCandidate = candidate;
                     if (candidate.isFarTurn) {
                         farTurnsExpanded = true;
@@ -4081,8 +4162,10 @@
             if (isOpen) {
                 const { editor, focusInput, afterMount } = buildInlineEditor(candidate);
                 item.appendChild(editor);
-                inputToFocus = focusInput;
-                afterEditorMount = afterMount;
+                afterEditorMounts.push(afterMount);
+                if (candidate.candidateKey === pendingFocusCandidateKey) {
+                    inputToFocus = focusInput;
+                }
             }
 
             return item;
@@ -4096,7 +4179,7 @@
             const accordion = document.createElement('div');
             accordion.className = 'tga-accordion';
 
-            const isExpanded = farTurnsExpanded || farCandidates.some((c) => c.candidateKey === activeCandidateKey);
+            const isExpanded = farTurnsExpanded || farCandidates.some((c) => openCandidateKeys.has(c.candidateKey));
             const accToggle = document.createElement('button');
             accToggle.type = 'button';
             accToggle.className = `tga-accordion-toggle${isExpanded ? ' is-open' : ''}`;
@@ -4114,8 +4197,12 @@
 
             accToggle.addEventListener('click', () => {
                 farTurnsExpanded = !isExpanded;
-                if (!farTurnsExpanded && farCandidates.some((c) => c.candidateKey === activeCandidateKey)) {
-                    clearActiveCandidate();
+                if (!farTurnsExpanded) {
+                    for (const c of farCandidates) {
+                        if (openCandidateKeys.has(c.candidateKey)) {
+                            closeCandidate(c.candidateKey);
+                        }
+                    }
                 }
                 scheduleRender();
             });
@@ -4146,10 +4233,11 @@
             }
         }
 
-        if (afterEditorMount) {
-            afterEditorMount();
+        for (const fn of afterEditorMounts) {
+            fn();
         }
         if (inputToFocus) {
+            pendingFocusCandidateKey = null;
             inputToFocus.focus();
             inputToFocus.select();
         }
