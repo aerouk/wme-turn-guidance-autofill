@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Turn Guidance Autofill
 // @namespace    tbrks
-// @version      0.1.8
+// @version      0.1.9
 // @description  Autofill turn guidance road shield, destination, towards, and TTS with smart suggestions and missing-TIO highlights
 // @author       tbrks
 // @license      GPL-3.0-or-later
