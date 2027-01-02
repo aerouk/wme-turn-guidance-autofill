@@ -77,7 +77,7 @@
     let observedEditPanel = null;
     let renderScheduled = false;
     let highlightDebounceTimer = null;
-    let activeCandidateKey = null;
+    const openEditors = new Map();
     let activeCandidate = null;
     let farTurnsExpanded = false;
     let settings = loadSettings();
@@ -163,7 +163,7 @@
                 eventHandler: () => {
                     if (eventName === 'wme-selection-changed') {
                         farTurnsExpanded = false;
-                        clearActiveCandidate();
+                        clearOpenEditors();
                     }
                     ensureEditPanelObserver();
                     scheduleRender();
@@ -2773,10 +2773,20 @@
         }
     }
 
-    function clearActiveCandidate() {
-        activeCandidateKey = null;
+    function clearOpenEditors() {
+        openEditors.clear();
         activeCandidate = null;
         clearHoverHighlight();
+    }
+
+    function closeEditor(candidateKey) {
+        openEditors.delete(candidateKey);
+        if (activeCandidate?.candidateKey === candidateKey) {
+            activeCandidate = null;
+            if (openEditors.size === 0) {
+                clearHoverHighlight();
+            }
+        }
     }
 
     function restoreOrClearHighlight() {
@@ -3195,12 +3205,11 @@
 
         const highlightSelectedTarget = () => {
             if (selectedTargetMode === 'actual' && hasActualTurn) {
+                activeCandidate = candidate;
                 highlightActualTurn();
             } else {
                 const targetCandidate = getHighlightCandidateForShield(selectedShield);
-                if (activeCandidate?.candidateKey === candidate.candidateKey) {
-                    activeCandidate = targetCandidate;
-                }
+                activeCandidate = targetCandidate;
                 highlightTurn(targetCandidate);
             }
         };
@@ -3242,7 +3251,7 @@
                         suggestedGuidance: activeSug.turnGuidance,
                         allowOverwrite: true,
                     });
-                    clearActiveCandidate();
+                    closeEditor(candidate.candidateKey);
                 } catch (err) {
                     console.error(`[${SCRIPT_NAME}] Failed to apply suggested turn ${targetTurnId}:`, err);
                 }
@@ -3680,7 +3689,7 @@
                     tts: ttsField.input.value,
                     allowOverwrite: true,
                 });
-                clearActiveCandidate();
+                closeEditor(candidate.candidateKey);
             } catch (err) {
                 console.error(`[${SCRIPT_NAME}] Failed to update turn ${targetTurnId}:`, err);
             }
@@ -3695,7 +3704,7 @@
         cancelBtn.className = 'tga-btn tga-btn-secondary';
         cancelBtn.textContent = 'Cancel';
         cancelBtn.addEventListener('click', () => {
-            clearActiveCandidate();
+            closeEditor(candidate.candidateKey);
             scheduleRender();
         });
 
@@ -3709,10 +3718,11 @@
         actions.appendChild(saveBtn);
         form.appendChild(actions);
 
+        editor.addEventListener('focusin', highlightSelectedTarget);
         form.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
                 e.preventDefault();
-                clearActiveCandidate();
+                closeEditor(candidate.candidateKey);
                 scheduleRender();
             } else if (e.key === 'Enter' && e.target?.tagName === 'INPUT') {
                 e.preventDefault();
@@ -3724,6 +3734,8 @@
         return {
             editor,
             focusInput: destInput,
+            updateOverflow: updateOverflowState,
+            highlight: highlightSelectedTarget,
             afterMount: () => {
                 updateOverflowState();
                 highlightSelectedTarget();
@@ -3817,8 +3829,7 @@
         const selection = sdk?.Editing?.getSelection?.();
 
         if (!selection || selection.objectType !== 'segment' || !selection.ids?.length) {
-            activeCandidateKey = null;
-            activeCandidate = null;
+            clearOpenEditors();
             existingPanel?.remove();
             return;
         }
@@ -3833,20 +3844,22 @@
         const missingShieldSuggestions = getMissingShieldSuggestions(sdk, segmentIds);
 
         if (candidates.length === 0 && missingShieldSuggestions.length === 0) {
-            activeCandidateKey = null;
-            activeCandidate = null;
+            clearOpenEditors();
             existingPanel?.remove();
             return;
         }
 
-        const matchedActive = candidates.find(
-            (c) => c.candidateKey === activeCandidateKey && c.canEdit
+        const editableByKey = new Map(
+            candidates.filter((c) => c.canEdit).map((c) => [c.candidateKey, c])
         );
-        if (!matchedActive) {
-            activeCandidateKey = null;
-            activeCandidate = null;
-        } else {
-            activeCandidate = matchedActive;
+        for (const key of Array.from(openEditors.keys())) {
+            if (!editableByKey.has(key)) {
+                openEditors.delete(key);
+            }
+        }
+        if (!activeCandidate || !openEditors.has(activeCandidate.candidateKey)) {
+            const lastKey = Array.from(openEditors.keys()).pop() || null;
+            activeCandidate = lastKey ? editableByKey.get(lastKey) : null;
         }
 
         const panel = document.createElement('div');
@@ -3896,7 +3909,7 @@
         const farCandidates = candidates.filter((c) => c.isFarTurn);
 
         let inputToFocus = null;
-        let afterEditorMount = null;
+        const afterEditorMounts = [];
 
         const buildCandidateItem = (candidate) => {
             const item = document.createElement('div');
@@ -3907,7 +3920,7 @@
             btn.className = 'tga-turn-btn';
 
             const isDisabled = !candidate.canEdit;
-            const isOpen = candidate.candidateKey === activeCandidateKey;
+            const isOpen = openEditors.has(candidate.candidateKey);
             btn.disabled = isDisabled;
             if (candidate.alreadyFilled) {
                 btn.classList.add('is-filled');
@@ -4063,10 +4076,10 @@
                 if (isDisabled) {
                     return;
                 }
-                if (activeCandidateKey === candidate.candidateKey) {
-                    clearActiveCandidate();
+                if (openEditors.has(candidate.candidateKey)) {
+                    closeEditor(candidate.candidateKey);
                 } else {
-                    activeCandidateKey = candidate.candidateKey;
+                    openEditors.set(candidate.candidateKey, null);
                     activeCandidate = candidate;
                     if (candidate.isFarTurn) {
                         farTurnsExpanded = true;
@@ -4079,10 +4092,16 @@
             item.appendChild(btn);
 
             if (isOpen) {
-                const { editor, focusInput, afterMount } = buildInlineEditor(candidate);
-                item.appendChild(editor);
-                inputToFocus = focusInput;
-                afterEditorMount = afterMount;
+                let entry = openEditors.get(candidate.candidateKey);
+                if (!entry) {
+                    entry = buildInlineEditor(candidate);
+                    openEditors.set(candidate.candidateKey, entry);
+                    inputToFocus = entry.focusInput;
+                    afterEditorMounts.push(entry.afterMount);
+                } else {
+                    afterEditorMounts.push(entry.updateOverflow);
+                }
+                item.appendChild(entry.editor);
             }
 
             return item;
@@ -4096,7 +4115,7 @@
             const accordion = document.createElement('div');
             accordion.className = 'tga-accordion';
 
-            const isExpanded = farTurnsExpanded || farCandidates.some((c) => c.candidateKey === activeCandidateKey);
+            const isExpanded = farTurnsExpanded || farCandidates.some((c) => openEditors.has(c.candidateKey));
             const accToggle = document.createElement('button');
             accToggle.type = 'button';
             accToggle.className = `tga-accordion-toggle${isExpanded ? ' is-open' : ''}`;
@@ -4114,8 +4133,12 @@
 
             accToggle.addEventListener('click', () => {
                 farTurnsExpanded = !isExpanded;
-                if (!farTurnsExpanded && farCandidates.some((c) => c.candidateKey === activeCandidateKey)) {
-                    clearActiveCandidate();
+                if (!farTurnsExpanded) {
+                    for (const c of farCandidates) {
+                        if (openEditors.has(c.candidateKey)) {
+                            closeEditor(c.candidateKey);
+                        }
+                    }
                 }
                 scheduleRender();
             });
@@ -4146,8 +4169,11 @@
             }
         }
 
-        if (afterEditorMount) {
-            afterEditorMount();
+        for (const fn of afterEditorMounts) {
+            fn();
+        }
+        if (!inputToFocus && activeCandidate) {
+            openEditors.get(activeCandidate.candidateKey)?.highlight();
         }
         if (inputToFocus) {
             inputToFocus.focus();
